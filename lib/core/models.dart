@@ -116,7 +116,6 @@ enum ExportWarningCode {
   gpxRequiresGps,
   gpxDropsCumulativeDistance,
   gpxDropsLapsAndCalories,
-  gpxDropsPowerAndTemperature,
   tcxNarrowsSportCategory,
   tcxDropsTemperature,
   kmlRequiresGps,

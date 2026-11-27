@@ -59,7 +59,6 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _hasCustomFileName = false;
   bool _hasCustomCalories = false;
   bool _hasCustomDeviceInfo = false;
-  bool _deviceInfoCleared = false;
   late SportType _sportType;
   double? _distanceOverrideMeters;
   ExportFormat _exportFormat = ExportFormat.fit;
@@ -253,16 +252,32 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool get _isDeviceInfoCleared {
     final hadDeviceInfo =
         (_activeResult.activity.deviceInfo ?? '').trim().isNotEmpty;
-    return _deviceInfoController.text.trim().isEmpty &&
-        (hadDeviceInfo || _deviceInfoCleared);
+    return hadDeviceInfo && _deviceInfoController.text.trim().isEmpty;
+  }
+
+  static int? _parseNonNegativeCalories(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) return asInt >= 0 ? asInt : null;
+    final asDouble = double.tryParse(trimmed);
+    if (asDouble != null && asDouble.isFinite && asDouble >= 0) {
+      return asDouble.round();
+    }
+    return null;
+  }
+
+  String? get _caloriesErrorText {
+    final raw = _caloriesController.text.trim();
+    if (raw.isEmpty) return null;
+    return _parseNonNegativeCalories(raw) == null
+        ? 'Enter a whole number (0 or greater)'
+        : null;
   }
 
   ActivityEdit get _currentEdit {
     final rawCaloriesText = _caloriesController.text.trim();
-    final parsedCalories = rawCaloriesText.isEmpty
-        ? null
-        : (int.tryParse(rawCaloriesText) ??
-            double.tryParse(rawCaloriesText)?.round());
+    final parsedCalories = _parseNonNegativeCalories(rawCaloriesText);
     final clearCalories = rawCaloriesText.isEmpty &&
         (_activeResult.activity.calories != null || _hasCustomCalories);
     final rawDeviceInfoText = _deviceInfoController.text.trim();
@@ -274,8 +289,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       description: _descriptionController.text.trim(),
       sportType: _sportType,
       distanceOverrideMeters: _distanceOverrideMeters,
-      caloriesOverride:
-          (parsedCalories != null && parsedCalories >= 0) ? parsedCalories : null,
+      caloriesOverride: parsedCalories,
       clearCalories: clearCalories,
       deviceInfoOverride:
           rawDeviceInfoText.isNotEmpty ? rawDeviceInfoText : null,
@@ -300,18 +314,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   void _onDeviceInfoChanged(String value) {
     setState(() {
       _hasCustomDeviceInfo = true;
-      if (value.trim().isNotEmpty) {
-        _deviceInfoCleared = false;
-      } else if ((_activeResult.activity.deviceInfo ?? '').trim().isNotEmpty) {
-        _deviceInfoCleared = true;
-      }
     });
   }
 
   void _clearDeviceInfo() {
     setState(() {
       _hasCustomDeviceInfo = true;
-      _deviceInfoCleared = true;
       _deviceInfoController.clear();
     });
   }
@@ -564,6 +572,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   onDistanceOverrideChanged: _onDistanceOverrideChanged,
                   onClearDistanceOverride: _clearDistanceOverride,
                   caloriesController: _caloriesController,
+                  caloriesErrorText: _caloriesErrorText,
                   onCaloriesChanged: _onCaloriesChanged,
                   onClearCalories: _clearCalories,
                   deviceInfoController: _deviceInfoController,
@@ -1506,6 +1515,7 @@ class _EditTab extends StatelessWidget {
     required this.onDistanceOverrideChanged,
     required this.onClearDistanceOverride,
     required this.caloriesController,
+    this.caloriesErrorText,
     required this.onCaloriesChanged,
     required this.onClearCalories,
     required this.deviceInfoController,
@@ -1535,6 +1545,7 @@ class _EditTab extends StatelessWidget {
   final ValueChanged<String> onDistanceOverrideChanged;
   final VoidCallback onClearDistanceOverride;
   final TextEditingController caloriesController;
+  final String? caloriesErrorText;
   final ValueChanged<String> onCaloriesChanged;
   final VoidCallback onClearCalories;
   final TextEditingController deviceInfoController;
@@ -1674,6 +1685,7 @@ class _EditTab extends StatelessWidget {
           decoration: InputDecoration(
             labelText: 'Calories (kcal)',
             hintText: 'Leave empty to omit calories',
+            errorText: caloriesErrorText,
             border: const OutlineInputBorder(),
             suffixIcon: caloriesController.text.isNotEmpty
                 ? IconButton(

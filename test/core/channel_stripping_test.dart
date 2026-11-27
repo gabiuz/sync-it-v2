@@ -329,10 +329,6 @@ void main() {
             ExportWarningCode.gpxDropsLapsAndCalories,
           ]),
         );
-        expect(
-          gpxWarnings.map((w) => w.code),
-          isNot(contains(ExportWarningCode.gpxDropsPowerAndTemperature)),
-        );
         expect(gpxWarnings.any((w) => w.isBlocking), isFalse);
 
         // GPX with GPS stripped: blocking gpxRequiresGps warning

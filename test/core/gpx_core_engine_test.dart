@@ -458,18 +458,13 @@ void main() {
         expect(p2.powerWatts, isNull);
         expect(p2.temperatureCelsius, isNull);
 
-        // GPX export preserves deviceInfo, power, and temperature and emits no power/temp lossy warning
+        // GPX export preserves deviceInfo, power, and temperature with no lossy warnings
         final warnings = CoreEngine.analyzeExportWarnings(
           parsed.activity,
           const ActivityEdit(),
           ExportFormat.gpx,
         );
-        expect(
-          warnings.any(
-            (w) => w.code == ExportWarningCode.gpxDropsPowerAndTemperature,
-          ),
-          isFalse,
-        );
+        expect(warnings, isEmpty);
 
         final exported = CoreEngine.exportGpx(
           parsed.activity,
