@@ -23,6 +23,9 @@ class GpxCodec {
     'cadence',
     'power',
     'watts',
+    'atemp',
+    'temp',
+    'temperature',
   };
 
   static ParseResult parse(Uint8List bytes, {String? fileName}) {
@@ -110,6 +113,7 @@ class GpxCodec {
               heartRateBpm: ext.heartRate,
               cadenceRpm: ext.cadence,
               powerWatts: ext.power,
+              temperatureCelsius: ext.temperature,
             ),
           ));
         }
@@ -232,13 +236,18 @@ class GpxCodec {
       );
     }
 
+    final creator =
+        (updated.deviceInfo != null && updated.deviceInfo!.trim().isNotEmpty)
+            ? updated.deviceInfo!.trim()
+            : 'GPX Lab';
+
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'gpx',
       attributes: {
         'version': '1.1',
-        'creator': 'GPX Lab',
+        'creator': creator,
         'xmlns': _gpxNamespace,
         'xmlns:gpxtpx': _tpxNamespace,
       },
@@ -281,22 +290,39 @@ class GpxCodec {
                   'time',
                   nest: pt.timestamp.toUtc().toIso8601String(),
                 );
-                if (pt.heartRateBpm != null || pt.cadenceRpm != null) {
+                final hasTpx = pt.heartRateBpm != null ||
+                    pt.cadenceRpm != null ||
+                    pt.temperatureCelsius != null;
+                if (hasTpx || pt.powerWatts != null) {
                   builder.element('extensions', nest: () {
-                    builder.element('gpxtpx:TrackPointExtension', nest: () {
-                      if (pt.heartRateBpm != null) {
-                        builder.element(
-                          'gpxtpx:hr',
-                          nest: pt.heartRateBpm.toString(),
-                        );
-                      }
-                      if (pt.cadenceRpm != null) {
-                        builder.element(
-                          'gpxtpx:cad',
-                          nest: pt.cadenceRpm.toString(),
-                        );
-                      }
-                    });
+                    if (hasTpx) {
+                      builder.element('gpxtpx:TrackPointExtension', nest: () {
+                        if (pt.heartRateBpm != null) {
+                          builder.element(
+                            'gpxtpx:hr',
+                            nest: pt.heartRateBpm.toString(),
+                          );
+                        }
+                        if (pt.cadenceRpm != null) {
+                          builder.element(
+                            'gpxtpx:cad',
+                            nest: pt.cadenceRpm.toString(),
+                          );
+                        }
+                        if (pt.temperatureCelsius != null) {
+                          builder.element(
+                            'gpxtpx:atemp',
+                            nest: pt.temperatureCelsius.toString(),
+                          );
+                        }
+                      });
+                    }
+                    if (pt.powerWatts != null) {
+                      builder.element(
+                        'power',
+                        nest: pt.powerWatts.toString(),
+                      );
+                    }
                   });
                 }
               });
@@ -324,6 +350,7 @@ class GpxCodec {
     int? hr;
     int? cad;
     int? power;
+    int? temperature;
     var droppedZeroHr = false;
     var hasUnsupported = false;
 
@@ -333,7 +360,7 @@ class GpxCodec {
         hasUnsupported = true;
         continue;
       }
-      final value = int.tryParse(node.innerText.trim());
+      final value = XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       if (value == null) continue;
       if (name == 'hr' || name == 'heartrate') {
         if (value <= 0) {
@@ -345,6 +372,8 @@ class GpxCodec {
         cad ??= value;
       } else if (name == 'power' || name == 'watts') {
         power ??= value;
+      } else if (name == 'atemp' || name == 'temp' || name == 'temperature') {
+        temperature ??= value;
       }
     }
 
@@ -352,6 +381,7 @@ class GpxCodec {
       heartRate: hr,
       cadence: cad,
       power: power,
+      temperature: temperature,
       droppedZeroHr: droppedZeroHr,
       hasUnsupportedExtensions: hasUnsupported,
     );
@@ -363,6 +393,7 @@ class _TrackpointExtensionData {
     this.heartRate,
     this.cadence,
     this.power,
+    this.temperature,
     this.droppedZeroHr = false,
     this.hasUnsupportedExtensions = false,
   });
@@ -370,6 +401,7 @@ class _TrackpointExtensionData {
   final int? heartRate;
   final int? cadence;
   final int? power;
+  final int? temperature;
   final bool droppedZeroHr;
   final bool hasUnsupportedExtensions;
 }

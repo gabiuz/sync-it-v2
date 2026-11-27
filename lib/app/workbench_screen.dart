@@ -54,7 +54,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   late TextEditingController _descriptionController;
   late TextEditingController _fileNameController;
   late TextEditingController _distanceOverrideController;
+  late TextEditingController _caloriesController;
+  late TextEditingController _deviceInfoController;
   bool _hasCustomFileName = false;
+  bool _hasCustomCalories = false;
+  bool _hasCustomDeviceInfo = false;
+  bool _deviceInfoCleared = false;
   late SportType _sportType;
   double? _distanceOverrideMeters;
   ExportFormat _exportFormat = ExportFormat.fit;
@@ -77,8 +82,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     _titleController = TextEditingController(text: activity.title);
     _descriptionController = TextEditingController(text: activity.description);
     _sportType = activity.sportType;
-    _fileNameController = TextEditingController(text: _smartDefaultFileName);
     _distanceOverrideController = TextEditingController();
+    _caloriesController = TextEditingController(
+      text: activity.calories?.toString() ?? '',
+    );
+    _deviceInfoController = TextEditingController(
+      text: activity.deviceInfo ?? '',
+    );
+    _fileNameController = TextEditingController(text: _smartDefaultFileName);
     _titleController.addListener(_onTitleChanged);
     _loadVisualInspectorData();
   }
@@ -141,6 +152,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _displayGeometry = geometry;
       if (!_hasCustomFileName) {
         _fileNameController.text = _smartDefaultFileName;
+      }
+      if (!_hasCustomCalories) {
+        _caloriesController.text =
+            nextResult.activity.calories?.toString() ?? '';
+      }
+      if (!_hasCustomDeviceInfo) {
+        _deviceInfoController.text = nextResult.activity.deviceInfo ?? '';
       }
     });
   }
@@ -227,18 +245,76 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     _descriptionController.dispose();
     _fileNameController.dispose();
     _distanceOverrideController.dispose();
+    _caloriesController.dispose();
+    _deviceInfoController.dispose();
     super.dispose();
   }
 
-  ActivityEdit get _currentEdit => ActivityEdit(
-        title: _titleController.text.trim().isEmpty
-            ? _activeResult.activity.title
-            : _titleController.text.trim(),
-        description: _descriptionController.text.trim(),
-        sportType: _sportType,
-        distanceOverrideMeters: _distanceOverrideMeters,
-        strippedChannels: Set.unmodifiable(_strippedChannels),
-      );
+  bool get _isDeviceInfoCleared {
+    final hadDeviceInfo =
+        (_activeResult.activity.deviceInfo ?? '').trim().isNotEmpty;
+    return _deviceInfoController.text.trim().isEmpty &&
+        (hadDeviceInfo || _deviceInfoCleared);
+  }
+
+  ActivityEdit get _currentEdit {
+    final rawCaloriesText = _caloriesController.text.trim();
+    final parsedCalories = rawCaloriesText.isEmpty
+        ? null
+        : (int.tryParse(rawCaloriesText) ??
+            double.tryParse(rawCaloriesText)?.round());
+    final clearCalories = rawCaloriesText.isEmpty &&
+        (_activeResult.activity.calories != null || _hasCustomCalories);
+    final rawDeviceInfoText = _deviceInfoController.text.trim();
+
+    return ActivityEdit(
+      title: _titleController.text.trim().isEmpty
+          ? _activeResult.activity.title
+          : _titleController.text.trim(),
+      description: _descriptionController.text.trim(),
+      sportType: _sportType,
+      distanceOverrideMeters: _distanceOverrideMeters,
+      caloriesOverride:
+          (parsedCalories != null && parsedCalories >= 0) ? parsedCalories : null,
+      clearCalories: clearCalories,
+      deviceInfoOverride:
+          rawDeviceInfoText.isNotEmpty ? rawDeviceInfoText : null,
+      clearDeviceInfo: _isDeviceInfoCleared,
+      strippedChannels: Set.unmodifiable(_strippedChannels),
+    );
+  }
+
+  void _onCaloriesChanged(String value) {
+    setState(() {
+      _hasCustomCalories = true;
+    });
+  }
+
+  void _clearCalories() {
+    setState(() {
+      _hasCustomCalories = true;
+      _caloriesController.clear();
+    });
+  }
+
+  void _onDeviceInfoChanged(String value) {
+    setState(() {
+      _hasCustomDeviceInfo = true;
+      if (value.trim().isNotEmpty) {
+        _deviceInfoCleared = false;
+      } else if ((_activeResult.activity.deviceInfo ?? '').trim().isNotEmpty) {
+        _deviceInfoCleared = true;
+      }
+    });
+  }
+
+  void _clearDeviceInfo() {
+    setState(() {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoCleared = true;
+      _deviceInfoController.clear();
+    });
+  }
 
   void _toggleStrippableChannel(StrippableChannel channel, bool keep) {
     setState(() {
@@ -400,26 +476,33 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             _distanceOverrideMeters,
           )
         : _activeResult.activity;
-    final effectiveSummary = _distanceOverrideMeters != null
-        ? ActivitySummary(
-            trackpointCount: _activeResult.summary.trackpointCount,
-            startTime: _activeResult.summary.startTime,
-            endTime: _activeResult.summary.endTime,
-            duration: _activeResult.summary.duration,
-            gpsDistanceMeters: _distanceOverrideMeters!,
-            elevationGainMeters: _activeResult.summary.elevationGainMeters,
-            avgHeartRateBpm: _activeResult.summary.avgHeartRateBpm,
-            maxHeartRateBpm: _activeResult.summary.maxHeartRateBpm,
-            avgPaceSecondsPerKm: _distanceOverrideMeters! > 0 &&
-                    _activeResult.summary.duration.inMilliseconds > 0
-                ? (_activeResult.summary.duration.inMilliseconds / 1000.0) /
-                    (_distanceOverrideMeters! / 1000.0)
-                : _activeResult.summary.avgPaceSecondsPerKm,
-            calories: _activeResult.summary.calories,
-            deviceInfo: _activeResult.summary.deviceInfo,
-            lapCount: _activeResult.summary.lapCount,
-          )
-        : _activeResult.summary;
+    final edit = _currentEdit;
+    final effectiveCalories = edit.clearCalories
+        ? null
+        : (edit.caloriesOverride ?? _activeResult.summary.calories);
+    final effectiveDeviceInfo = edit.clearDeviceInfo
+        ? null
+        : (edit.deviceInfoOverride ?? _activeResult.summary.deviceInfo);
+    final effectiveSummary = ActivitySummary(
+      trackpointCount: _activeResult.summary.trackpointCount,
+      startTime: _activeResult.summary.startTime,
+      endTime: _activeResult.summary.endTime,
+      duration: _activeResult.summary.duration,
+      gpsDistanceMeters:
+          _distanceOverrideMeters ?? _activeResult.summary.gpsDistanceMeters,
+      elevationGainMeters: _activeResult.summary.elevationGainMeters,
+      avgHeartRateBpm: _activeResult.summary.avgHeartRateBpm,
+      maxHeartRateBpm: _activeResult.summary.maxHeartRateBpm,
+      avgPaceSecondsPerKm: _distanceOverrideMeters != null &&
+              _distanceOverrideMeters! > 0 &&
+              _activeResult.summary.duration.inMilliseconds > 0
+          ? (_activeResult.summary.duration.inMilliseconds / 1000.0) /
+              (_distanceOverrideMeters! / 1000.0)
+          : _activeResult.summary.avgPaceSecondsPerKm,
+      calories: effectiveCalories,
+      deviceInfo: effectiveDeviceInfo,
+      lapCount: _activeResult.summary.lapCount,
+    );
     final distanceDiagnostics = CoreEngine.analyzeDistance(
       _activeResult.activity,
       isImperial: widget.unitSystem == UnitSystem.imperial,
@@ -480,6 +563,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   unitSystem: widget.unitSystem,
                   onDistanceOverrideChanged: _onDistanceOverrideChanged,
                   onClearDistanceOverride: _clearDistanceOverride,
+                  caloriesController: _caloriesController,
+                  onCaloriesChanged: _onCaloriesChanged,
+                  onClearCalories: _clearCalories,
+                  deviceInfoController: _deviceInfoController,
+                  isDeviceInfoCleared: _isDeviceInfoCleared,
+                  onDeviceInfoChanged: _onDeviceInfoChanged,
+                  onClearDeviceInfo: _clearDeviceInfo,
                   sportType: _sportType,
                   activity: _activeResult.activity,
                   strippedChannels: _strippedChannels,
@@ -1415,6 +1505,13 @@ class _EditTab extends StatelessWidget {
     required this.unitSystem,
     required this.onDistanceOverrideChanged,
     required this.onClearDistanceOverride,
+    required this.caloriesController,
+    required this.onCaloriesChanged,
+    required this.onClearCalories,
+    required this.deviceInfoController,
+    required this.isDeviceInfoCleared,
+    required this.onDeviceInfoChanged,
+    required this.onClearDeviceInfo,
     required this.sportType,
     required this.activity,
     required this.strippedChannels,
@@ -1437,6 +1534,13 @@ class _EditTab extends StatelessWidget {
   final UnitSystem unitSystem;
   final ValueChanged<String> onDistanceOverrideChanged;
   final VoidCallback onClearDistanceOverride;
+  final TextEditingController caloriesController;
+  final ValueChanged<String> onCaloriesChanged;
+  final VoidCallback onClearCalories;
+  final TextEditingController deviceInfoController;
+  final bool isDeviceInfoCleared;
+  final ValueChanged<String> onDeviceInfoChanged;
+  final VoidCallback onClearDeviceInfo;
   final SportType sportType;
   final Activity activity;
   final Set<StrippableChannel> strippedChannels;
@@ -1479,6 +1583,7 @@ class _EditTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final unitSuffix = distanceUnitLabel(unitSystem);
     return ListView(
+      key: const Key('edit-tab-list'),
       padding: const EdgeInsets.all(16),
       children: [
         if (blendSources != null &&
@@ -1560,81 +1665,180 @@ class _EditTab extends StatelessWidget {
                 : null,
           ),
         ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('edit-calories-field'),
+          controller: caloriesController,
+          onChanged: onCaloriesChanged,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'Calories (kcal)',
+            hintText: 'Leave empty to omit calories',
+            border: const OutlineInputBorder(),
+            suffixIcon: caloriesController.text.isNotEmpty
+                ? IconButton(
+                    key: const Key('clear-calories-button'),
+                    tooltip: 'Clear Calories',
+                    icon: const Icon(Icons.clear),
+                    onPressed: onClearCalories,
+                  )
+                : null,
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('edit-device-info-field'),
+          controller: deviceInfoController,
+          onChanged: onDeviceInfoChanged,
+          decoration: InputDecoration(
+            labelText: 'Device / Creator Info',
+            hintText: 'Leave empty to omit device info',
+            border: const OutlineInputBorder(),
+            suffixIcon: deviceInfoController.text.isNotEmpty
+                ? IconButton(
+                    key: const Key('clear-device-info-button'),
+                    tooltip: 'Clear Device / Creator Info',
+                    icon: const Icon(Icons.clear),
+                    onPressed: onClearDeviceInfo,
+                  )
+                : null,
+          ),
+        ),
+        if (isDeviceInfoCleared)
+          Padding(
+            key: const Key('device-info-strip-note'),
+            padding: const EdgeInsets.only(top: 8),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Clearing Device / Creator Info means target platforms such as Strava may apply automatic elevation correction or re-evaluate stats.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onTertiaryContainer,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         const SizedBox(height: 20),
         Text(
           'Channel Controls (Keep / Strip)',
           style: Theme.of(context).textTheme.titleSmall,
         ),
         const SizedBox(height: 8),
-        Card(
-          child: Column(
-            children: [
-              for (final channel in StrippableChannel.values) ...[
-                Builder(
-                  builder: (context) {
-                    final isPresent = _isChannelPresent(channel);
-                    final isKept = !strippedChannels.contains(channel);
-                    final subtitleText = !isPresent
-                        ? 'Not present in loaded Activity'
-                        : (channel == StrippableChannel.laps &&
-                                activity.laps.length > 1)
-                            ? 'Present (${activity.laps.length} Laps)'
-                            : (isKept
-                                ? 'Present — keep on export'
-                                : 'Present — stripped on export');
-                    return SwitchListTile(
-                      key: Key('channel-toggle-${channel.name}'),
-                      title: Text(channel.displayName),
-                      subtitle: Text(subtitleText),
-                      value: isPresent && isKept,
-                      onChanged: isPresent
-                          ? (keep) => onToggleChannel(channel, keep)
-                          : null,
-                    );
-                  },
-                ),
-                if (channel == StrippableChannel.deviceInfo &&
-                    strippedChannels.contains(StrippableChannel.deviceInfo))
-                  Padding(
-                    key: const Key('device-info-strip-note'),
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.tertiaryContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            Icons.info_outline,
-                            size: 18,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onTertiaryContainer,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Stripping Device / Creator Info means target platforms such as Strava may apply automatic elevation correction or re-evaluate stats.',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onTertiaryContainer,
-                                  ),
-                            ),
-                          ),
-                        ],
-                      ),
+        Builder(
+          builder: (context) {
+            final sensorAndLapChannels = StrippableChannel.values.where(
+              (c) =>
+                  c != StrippableChannel.calories &&
+                  c != StrippableChannel.deviceInfo,
+            );
+            final presentChannels = [
+              for (final ch in sensorAndLapChannels)
+                if (_isChannelPresent(ch)) ch,
+            ];
+            final absentChannels = [
+              for (final ch in sensorAndLapChannels)
+                if (!_isChannelPresent(ch)) ch,
+            ];
+
+            Widget buildChannelTile(StrippableChannel channel, bool isPresent) {
+              final isKept = !strippedChannels.contains(channel);
+              final subtitleText = !isPresent
+                  ? 'Not in this Source File'
+                  : (channel == StrippableChannel.laps &&
+                          activity.laps.length > 1)
+                      ? 'Present (${activity.laps.length} Laps)'
+                      : (isKept
+                          ? 'Present — keep on export'
+                          : 'Present — stripped on export');
+              return SwitchListTile(
+                key: Key('channel-toggle-${channel.name}'),
+                title: Text(channel.displayName),
+                subtitle: Text(subtitleText),
+                value: isPresent && isKept,
+                onChanged:
+                    isPresent ? (keep) => onToggleChannel(channel, keep) : null,
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (presentChannels.isNotEmpty)
+                  Card(
+                    child: Column(
+                      children: [
+                        for (final channel in presentChannels)
+                          buildChannelTile(channel, true),
+                      ],
                     ),
                   ),
+                if (absentChannels.isNotEmpty) ...[
+                  if (presentChannels.isNotEmpty) const SizedBox(height: 8),
+                  Card(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest
+                        .withValues(alpha: 0.45),
+                    child: ExpansionTile(
+                      key: const Key('absent-channels-section'),
+                      initiallyExpanded: false,
+                      title: Text(
+                        'Not in this Source File',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                      subtitle: Text(
+                        '${absentChannels.length} absent',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Text(
+                            'These channels were not recorded in this Source File. You can add them from another Source File using Channel Blending.',
+                            style:
+                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                          ),
+                        ),
+                        for (final channel in absentChannels)
+                          buildChannelTile(channel, false),
+                      ],
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            );
+          },
         ),
       ],
     );

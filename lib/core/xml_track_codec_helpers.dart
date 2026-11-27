@@ -43,7 +43,7 @@ class XmlTrackCodecHelpers {
     }
 
     final root = document.rootElement;
-    if (root.localName != expectedRootLocalName) {
+    if (root.localName.toLowerCase() != expectedRootLocalName.toLowerCase()) {
       throw ActivityParseException(
         'Expected a <$expectedRootLocalName> root element, found <${root.localName}>. Select a valid $formatLabel file.',
       );
@@ -53,8 +53,9 @@ class XmlTrackCodecHelpers {
   }
 
   static XmlElement? firstChildByLocalName(XmlElement parent, String name) {
+    final target = name.toLowerCase();
     for (final child in parent.childElements) {
-      if (child.localName == name) return child;
+      if (child.localName.toLowerCase() == target) return child;
     }
     return null;
   }
@@ -63,7 +64,8 @@ class XmlTrackCodecHelpers {
     XmlElement parent,
     String name,
   ) {
-    return parent.childElements.where((c) => c.localName == name);
+    final target = name.toLowerCase();
+    return parent.childElements.where((c) => c.localName.toLowerCase() == target);
   }
 
   static String? childText(XmlElement parent, String localName) {
@@ -71,6 +73,19 @@ class XmlTrackCodecHelpers {
     if (child == null) return null;
     final text = child.innerText.trim();
     return text.isEmpty ? null : text;
+  }
+
+  /// Parses an integer string, or falls back to rounding a finite decimal
+  /// representation (e.g. `"145.0"` -> `145`, `"88.6"` -> `89`).
+  static int? parseRoundedInt(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) return asInt;
+    final asDouble = double.tryParse(trimmed);
+    if (asDouble != null && asDouble.isFinite) return asDouble.round();
+    return null;
   }
 
   static String fallbackTitle(String? fileName) {

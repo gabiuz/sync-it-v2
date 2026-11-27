@@ -5,6 +5,7 @@ import 'package:xml/xml.dart';
 
 import 'models.dart';
 import 'summary_calculator.dart';
+import 'xml_track_codec_helpers.dart';
 
 /// Pure-Dart TCX 2.0 parser and serializer.
 class TcxCodec {
@@ -24,36 +25,12 @@ class TcxCodec {
   };
 
   static ParseResult parse(Uint8List bytes, {String? fileName}) {
-    if (bytes.isEmpty) {
-      throw const ActivityParseException(
-        'The selected TCX file is empty. Choose a valid TCX activity file.',
-      );
-    }
-
-    final String xmlString;
-    try {
-      xmlString = utf8.decode(bytes);
-    } on FormatException {
-      throw const ActivityParseException(
-        'Could not read the file as UTF-8 text. Ensure the file is a valid TCX XML file.',
-      );
-    }
-
-    final XmlDocument document;
-    try {
-      document = XmlDocument.parse(xmlString);
-    } on XmlException catch (e) {
-      throw ActivityParseException(
-        'Corrupted TCX XML file: ${e.message}. Export a fresh TCX file from your watch or app and try again.',
-      );
-    }
-
+    final document = XmlTrackCodecHelpers.parseXmlDocument(
+      bytes,
+      formatLabel: 'TCX',
+      expectedRootLocalName: 'TrainingCenterDatabase',
+    );
     final root = document.rootElement;
-    if (root.localName != 'TrainingCenterDatabase') {
-      throw ActivityParseException(
-        'Expected a <TrainingCenterDatabase> root element, found <${root.localName}>. Select a valid TCX file.',
-      );
-    }
 
     final activitiesEl = _firstChildByLocalName(root, 'Activities');
     final activityEls = activitiesEl != null
@@ -109,7 +86,8 @@ class TcxCodec {
           double.tryParse(_childText(lapEl, 'TotalTimeSeconds') ?? '');
       final lapDist =
           double.tryParse(_childText(lapEl, 'DistanceMeters') ?? '');
-      final lapCalories = int.tryParse(_childText(lapEl, 'Calories') ?? '');
+      final lapCalories =
+          XmlTrackCodecHelpers.parseRoundedInt(_childText(lapEl, 'Calories'));
       if (lapCalories != null) {
         totalCalories += lapCalories;
         hasCalories = true;
@@ -155,7 +133,8 @@ class TcxCodec {
             zeroHrCount++;
           }
 
-          int? cad = int.tryParse(_childText(tpEl, 'Cadence') ?? '');
+          int? cad =
+              XmlTrackCodecHelpers.parseRoundedInt(_childText(tpEl, 'Cadence'));
           final ext = _extractTrackpointExtensions(tpEl);
           cad ??= ext.runCadence;
           if (ext.hasUnsupportedExtensions) {
@@ -820,9 +799,9 @@ class TcxCodec {
     if (hrEl == null) return null;
     final valText = _childText(hrEl, 'Value');
     if (valText != null) {
-      return int.tryParse(valText) ?? double.tryParse(valText)?.round();
+      return XmlTrackCodecHelpers.parseRoundedInt(valText);
     }
-    return int.tryParse(hrEl.innerText.trim());
+    return XmlTrackCodecHelpers.parseRoundedInt(hrEl.innerText);
   }
 
   static _TcxExtensionData _extractTrackpointExtensions(XmlElement tpEl) {
@@ -840,9 +819,9 @@ class TcxCodec {
         continue;
       }
       if (name == 'runcadence') {
-        runCadence ??= int.tryParse(node.innerText.trim());
+        runCadence ??= XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       } else if (name == 'watts') {
-        watts ??= int.tryParse(node.innerText.trim());
+        watts ??= XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       }
     }
 
@@ -853,26 +832,17 @@ class TcxCodec {
     );
   }
 
-  static XmlElement? _firstChildByLocalName(XmlElement parent, String name) {
-    for (final child in parent.childElements) {
-      if (child.localName == name) return child;
-    }
-    return null;
-  }
+  static XmlElement? _firstChildByLocalName(XmlElement parent, String name) =>
+      XmlTrackCodecHelpers.firstChildByLocalName(parent, name);
 
   static Iterable<XmlElement> _childrenByLocalName(
     XmlElement parent,
     String name,
-  ) {
-    return parent.childElements.where((c) => c.localName == name);
-  }
+  ) =>
+      XmlTrackCodecHelpers.childrenByLocalName(parent, name);
 
-  static String? _childText(XmlElement parent, String localName) {
-    final child = _firstChildByLocalName(parent, localName);
-    if (child == null) return null;
-    final text = child.innerText.trim();
-    return text.isEmpty ? null : text;
-  }
+  static String? _childText(XmlElement parent, String localName) =>
+      XmlTrackCodecHelpers.childText(parent, localName);
 
   static String _fallbackTitle(String? fileName) {
     if (fileName == null || fileName.trim().isEmpty) return 'Untitled Activity';

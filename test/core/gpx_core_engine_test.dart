@@ -89,7 +89,7 @@ void main() {
           sportType: SportType.hiking,
         ),
       );
-      expect(utf8.decode(exported.bytes), contains('creator="GPX Lab"'));
+      expect(utf8.decode(exported.bytes), contains('creator="GPX Lab Test"'));
 
       final reparsed = CoreEngine.parseGpx(exported.bytes);
       expect(reparsed.diagnostics, isEmpty);
@@ -381,5 +381,117 @@ void main() {
       expect(parsed.activity.trackpoints[3].cumulativeDistanceMeters, closeTo(3150.0, 0.01));
       expect(parsed.summary.gpsDistanceMeters, closeTo(3150.0, 0.01));
     });
+
+    test(
+      'parses temperature, decimal sensor values, and case-insensitive XML tags without fabricating missing channels',
+      () {
+        const hardenedGpx = '''<?xml version="1.0" encoding="UTF-8"?>
+<GPX version="1.1" creator="Garmin Edge 540"
+  xmlns="http://www.topografix.com/GPX/1/1"
+  xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+  <Metadata>
+    <Name>Hardened Ride</Name>
+  </Metadata>
+  <TRK>
+    <Type>Cycling</Type>
+    <TrkSeg>
+      <TrkPt lat="14.600000" lon="120.984000">
+        <Ele>12.5</Ele>
+        <Time>2026-11-20T06:00:00Z</Time>
+        <Extensions>
+          <gpxtpx:TrackPointExtension>
+            <gpxtpx:HR>145.0</gpxtpx:HR>
+            <gpxtpx:CAD>88.6</gpxtpx:CAD>
+            <gpxtpx:ATEMP>24.4</gpxtpx:ATEMP>
+          </gpxtpx:TrackPointExtension>
+          <POWER>230.0</POWER>
+        </Extensions>
+      </TrkPt>
+      <TrkPt lat="14.601000" lon="120.985000">
+        <Ele>13.0</Ele>
+        <Time>2026-11-20T06:01:00Z</Time>
+        <Extensions>
+          <temp>25</temp>
+        </Extensions>
+      </TrkPt>
+      <TrkPt lat="14.602000" lon="120.986000">
+        <Ele>13.5</Ele>
+        <Time>2026-11-20T06:02:00Z</Time>
+      </TrkPt>
+    </TrkSeg>
+  </TRK>
+</GPX>''';
+
+        final parsed = CoreEngine.parseGpx(_utf8(hardenedGpx));
+        expect(parsed.activity.title, 'Hardened Ride');
+        expect(parsed.activity.sportType, SportType.cycling);
+        expect(parsed.activity.deviceInfo, 'Garmin Edge 540');
+        expect(
+          parsed.activity.availableChannels,
+          containsAll([
+            Channel.gps,
+            Channel.elevation,
+            Channel.heartRate,
+            Channel.cadence,
+            Channel.power,
+            Channel.temperature,
+          ]),
+        );
+
+        final p0 = parsed.activity.trackpoints[0];
+        expect(p0.heartRateBpm, 145);
+        expect(p0.cadenceRpm, 89);
+        expect(p0.temperatureCelsius, 24);
+        expect(p0.powerWatts, 230);
+
+        // Second point has only <temp>; HR/cadence/power must NOT be fabricated
+        final p1 = parsed.activity.trackpoints[1];
+        expect(p1.temperatureCelsius, 25);
+        expect(p1.heartRateBpm, isNull);
+        expect(p1.cadenceRpm, isNull);
+        expect(p1.powerWatts, isNull);
+
+        // Third point has no extensions; all sensor channels remain null
+        final p2 = parsed.activity.trackpoints[2];
+        expect(p2.heartRateBpm, isNull);
+        expect(p2.cadenceRpm, isNull);
+        expect(p2.powerWatts, isNull);
+        expect(p2.temperatureCelsius, isNull);
+
+        // GPX export preserves deviceInfo, power, and temperature and emits no power/temp lossy warning
+        final warnings = CoreEngine.analyzeExportWarnings(
+          parsed.activity,
+          const ActivityEdit(),
+          ExportFormat.gpx,
+        );
+        expect(
+          warnings.any(
+            (w) => w.code == ExportWarningCode.gpxDropsPowerAndTemperature,
+          ),
+          isFalse,
+        );
+
+        final exported = CoreEngine.exportGpx(
+          parsed.activity,
+          const ActivityEdit(),
+        );
+        final exportedXml = utf8.decode(exported.bytes);
+        expect(exportedXml, contains('creator="Garmin Edge 540"'));
+        expect(exportedXml, contains('<gpxtpx:atemp>24</gpxtpx:atemp>'));
+        expect(exportedXml, contains('<power>230</power>'));
+
+        final reparsed = CoreEngine.parseGpx(exported.bytes);
+        expect(reparsed.activity.deviceInfo, 'Garmin Edge 540');
+        expect(reparsed.activity.trackpoints[0].temperatureCelsius, 24);
+        expect(reparsed.activity.trackpoints[0].powerWatts, 230);
+
+        // Clearing deviceInfo falls back to creator="GPX Lab"
+        final clearedExport = CoreEngine.exportGpx(
+          parsed.activity,
+          const ActivityEdit(strippedChannels: {StrippableChannel.deviceInfo}),
+        );
+        expect(utf8.decode(clearedExport.bytes), contains('creator="GPX Lab"'));
+      },
+    );
   });
 }
