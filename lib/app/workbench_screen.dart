@@ -196,6 +196,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   WorkbenchSessionSnapshot _buildSessionSnapshot() {
     final edit = _currentEdit;
+    final persistedEdit = ActivityEdit(
+      title: edit.title,
+      description: edit.description,
+      sportType: edit.sportType,
+      distanceOverrideMeters: edit.distanceOverrideMeters,
+      caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
+      clearCalories: _hasCustomCalories ? edit.clearCalories : false,
+      deviceInfoOverride:
+          _hasCustomDeviceInfo ? edit.deviceInfoOverride : null,
+      clearDeviceInfo: _hasCustomDeviceInfo ? edit.clearDeviceInfo : false,
+      strippedChannels: edit.strippedChannels,
+    );
     final diagnostics = CoreEngine.analyzeDistance(
       _activeResult.activity,
       isImperial: false,
@@ -206,7 +218,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       sportType: _sportType,
       distanceMeters: diagnostics.effectiveDistanceMeters,
       duration: _activeResult.summary.duration,
-      edit: edit,
+      edit: persistedEdit,
       blendConfig: _blendConfig,
       stitchConfig: _stitchConfig,
     );

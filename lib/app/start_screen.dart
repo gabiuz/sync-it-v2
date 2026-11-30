@@ -138,46 +138,46 @@ class _StartScreenState extends State<StartScreen>
     final colors = theme.colorScheme;
     final hasSessions = widget.recentSessions.isNotEmpty;
 
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 16,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.route_rounded,
-              color: colors.primary,
-              size: 24,
+    return Stack(
+      children: [
+        Scaffold(
+          appBar: AppBar(
+            titleSpacing: 16,
+            title: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.route_rounded,
+                  color: colors.primary,
+                  size: 24,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  GpxLabTheme.appName,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            Text(
-              GpxLabTheme.appName,
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.3,
+            actions: [
+              if (hasSessions && widget.onClearHistory != null)
+                IconButton(
+                  key: const Key('clear-history-button'),
+                  tooltip: 'Clear History',
+                  onPressed: widget.isLoading ? null : _confirmClearHistory,
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                ),
+              IconButton(
+                key: const Key('settings-button'),
+                tooltip: 'Settings',
+                onPressed: _openSettings,
+                icon: const Icon(Icons.settings_outlined),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          if (hasSessions && widget.onClearHistory != null)
-            IconButton(
-              key: const Key('clear-history-button'),
-              tooltip: 'Clear History',
-              onPressed: widget.isLoading ? null : _confirmClearHistory,
-              icon: const Icon(Icons.delete_sweep_outlined),
-            ),
-          IconButton(
-            key: const Key('settings-button'),
-            tooltip: 'Settings',
-            onPressed: _openSettings,
-            icon: const Icon(Icons.settings_outlined),
+            ],
           ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          SafeArea(
+          body: SafeArea(
             child: Column(
               children: [
                 if (widget.isLoading) const LinearProgressIndicator(minHeight: 2),
@@ -194,33 +194,33 @@ class _StartScreenState extends State<StartScreen>
               ],
             ),
           ),
-          if (_isSpeedDialOpen)
-            Positioned.fill(
-              child: AnimatedBuilder(
-                animation: _expandAnimation,
-                builder: (context, _) {
-                  return GestureDetector(
-                    key: const Key('speed-dial-scrim'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _closeSpeedDial,
-                    child: ColoredBox(
-                      color: Colors.black.withValues(
-                        alpha: 0.35 * _expandAnimation.value,
-                      ),
+        ),
+        if (_isSpeedDialOpen)
+          Positioned.fill(
+            child: AnimatedBuilder(
+              animation: _expandAnimation,
+              builder: (context, _) {
+                return GestureDetector(
+                  key: const Key('speed-dial-scrim'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _closeSpeedDial,
+                  child: ColoredBox(
+                    color: Colors.black.withValues(
+                      alpha: 0.35 * _expandAnimation.value,
                     ),
-                  );
-                },
-              ),
-            ),
-          Positioned(
-            right: 16,
-            bottom: 16,
-            child: SafeArea(
-              child: _buildSpeedDial(context),
+                  ),
+                );
+              },
             ),
           ),
-        ],
-      ),
+        Positioned(
+          right: 16,
+          bottom: 16,
+          child: SafeArea(
+            child: _buildSpeedDial(context),
+          ),
+        ),
+      ],
     );
   }
 

@@ -76,6 +76,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   StitchConfiguration? _stitchConfig;
   List<RecentSession> _recentSessions = const [];
   Future<void>? _initialLoadFuture;
+  Future<void> _persistQueue = Future<void>.value();
   int _sessionSeq = 0;
   bool _isLoading = false;
   String? _errorMessage;
@@ -127,13 +128,16 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   Future<void> _persistRecentSessions(
     List<RecentSession> nextSessions, {
     List<RecentSession> pruned = const [],
-  }) async {
-    await widget.platformIoPort.writeRecentSessionsIndex(
-      CoreEngine.encodeRecentSessions(nextSessions),
-    );
-    for (final removed in pruned) {
-      await widget.platformIoPort.deleteRecentSessionFiles(removed.id);
-    }
+  }) {
+    final encoded = CoreEngine.encodeRecentSessions(nextSessions);
+    final prunedIds = [for (final removed in pruned) removed.id];
+    _persistQueue = _persistQueue.then((_) async {
+      await widget.platformIoPort.writeRecentSessionsIndex(encoded);
+      for (final id in prunedIds) {
+        await widget.platformIoPort.deleteRecentSessionFiles(id);
+      }
+    });
+    return _persistQueue;
   }
 
   static String _sanitizeStoredFileName(int index, String fileName) {

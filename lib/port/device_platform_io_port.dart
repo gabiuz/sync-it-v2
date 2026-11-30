@@ -193,8 +193,10 @@ class DevicePlatformIoPort implements PlatformIoPort {
     if (!await root.exists()) {
       await root.create(recursive: true);
     }
+    final tempFile = File('${root.path}${Platform.pathSeparator}index.json.tmp');
     final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
-    await indexFile.writeAsString(json, flush: true);
+    await tempFile.writeAsString(json, flush: true);
+    await tempFile.rename(indexFile.path);
   }
 
   @override
