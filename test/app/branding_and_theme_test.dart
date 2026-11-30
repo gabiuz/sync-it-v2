@@ -45,6 +45,32 @@ class _IdleFakePort implements PlatformIoPort {
 
   @override
   Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
+
+  @override
+  Future<String?> readRecentSessionsIndex() async => null;
+
+  @override
+  Future<void> writeRecentSessionsIndex(String json) async {}
+
+  @override
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+  }) async {}
+
+  @override
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  }) async =>
+      null;
+
+  @override
+  Future<void> deleteRecentSessionFiles(String sessionId) async {}
+
+  @override
+  Future<void> clearAllRecentSessionFiles() async {}
 }
 
 void main() {

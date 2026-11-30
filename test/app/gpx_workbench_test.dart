@@ -7,7 +7,11 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class FakePlatformIoPort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class FakePlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   FakePlatformIoPort({this.nextPickedFile});
 
   PickedSourceFile? nextPickedFile;
@@ -103,7 +107,7 @@ void main() {
 
     // Start screen
     expect(find.text('GPX Lab'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();
@@ -169,7 +173,7 @@ void main() {
     );
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();

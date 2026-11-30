@@ -7,7 +7,11 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _InMemoryPlatformIoPort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _InMemoryPlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _InMemoryPlatformIoPort({this.nextPickedFile});
 
   PickedSourceFile? nextPickedFile;
@@ -123,7 +127,7 @@ Future<void> _importRichTcx(
   _InMemoryPlatformIoPort port,
 ) async {
   await tester.pumpWidget(GpxLabApp(platformIoPort: port));
-  await tester.tap(find.byKey(const Key('import-source-button')));
+  await tapSpeedDialAction(tester, const Key('import-source-button'));
   await tester.pump();
   await tester.runAsync(
     () => Future<void>.delayed(const Duration(milliseconds: 100)),

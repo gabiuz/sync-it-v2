@@ -160,6 +160,110 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return IncomingSourceBatch(files: files, errors: errors);
   }
 
+  Future<Directory> _recentSessionsRootDir() async {
+    final supportDir = await getApplicationSupportDirectory();
+    return Directory(
+      '${supportDir.path}${Platform.pathSeparator}recent_sessions',
+    );
+  }
+
+  static String _safePathSegment(String raw) {
+    final sanitized = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      return 'item';
+    }
+    return sanitized;
+  }
+
+  @override
+  Future<String?> readRecentSessionsIndex() async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
+      if (!await indexFile.exists()) return null;
+      return await indexFile.readAsString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeRecentSessionsIndex(String json) async {
+    final root = await _recentSessionsRootDir();
+    if (!await root.exists()) {
+      await root.create(recursive: true);
+    }
+    final tempFile = File('${root.path}${Platform.pathSeparator}index.json.tmp');
+    final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
+    await tempFile.writeAsString(json, flush: true);
+    await tempFile.rename(indexFile.path);
+  }
+
+  @override
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+  }) async {
+    final root = await _recentSessionsRootDir();
+    final sessionDir = Directory(
+      '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
+    );
+    if (!await sessionDir.exists()) {
+      await sessionDir.create(recursive: true);
+    }
+    final target = File(
+      '${sessionDir.path}${Platform.pathSeparator}${_safePathSegment(storedFileName)}',
+    );
+    await target.writeAsBytes(bytes, flush: true);
+  }
+
+  @override
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  }) async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final target = File(
+        '${root.path}${Platform.pathSeparator}'
+        '${_safePathSegment(sessionId)}${Platform.pathSeparator}'
+        '${_safePathSegment(storedFileName)}',
+      );
+      if (!await target.exists()) return null;
+      return await target.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> deleteRecentSessionFiles(String sessionId) async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final sessionDir = Directory(
+        '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
+      );
+      if (await sessionDir.exists()) {
+        await sessionDir.delete(recursive: true);
+      }
+    } catch (_) {
+      // Ignore cleanup errors for missing/locked files.
+    }
+  }
+
+  @override
+  Future<void> clearAllRecentSessionFiles() async {
+    try {
+      final root = await _recentSessionsRootDir();
+      if (await root.exists()) {
+        await root.delete(recursive: true);
+      }
+    } catch (_) {
+      // Ignore cleanup errors.
+    }
+  }
+
   static String _mimeTypeForFileName(String fileName) {
     final lower = fileName.toLowerCase();
     if (lower.endsWith('.fit')) {

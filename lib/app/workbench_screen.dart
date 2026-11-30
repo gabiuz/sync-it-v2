@@ -8,6 +8,28 @@ import 'lap_table_card.dart';
 import 'route_map_card.dart';
 import 'settings_sheet.dart';
 
+/// Snapshot of the active Workbench edits and metrics reported back to the
+/// app shell for in-place [RecentSession] persistence.
+class WorkbenchSessionSnapshot {
+  const WorkbenchSessionSnapshot({
+    required this.title,
+    required this.sportType,
+    required this.distanceMeters,
+    required this.duration,
+    required this.edit,
+    this.blendConfig,
+    this.stitchConfig,
+  });
+
+  final String title;
+  final SportType sportType;
+  final double distanceMeters;
+  final Duration duration;
+  final ActivityEdit edit;
+  final BlendConfiguration? blendConfig;
+  final StitchConfiguration? stitchConfig;
+}
+
 class WorkbenchScreen extends StatefulWidget {
   const WorkbenchScreen({
     super.key,
@@ -15,6 +37,9 @@ class WorkbenchScreen extends StatefulWidget {
     required this.sourceFileName,
     required this.platformIoPort,
     required this.onClose,
+    this.initialEdit,
+    this.onSessionEdited,
+    this.onSessionExported,
     this.blendSources,
     this.initialBlendConfig,
     this.stitchSources,
@@ -30,6 +55,10 @@ class WorkbenchScreen extends StatefulWidget {
   final String sourceFileName;
   final PlatformIoPort platformIoPort;
   final VoidCallback onClose;
+  final ActivityEdit? initialEdit;
+  final ValueChanged<WorkbenchSessionSnapshot>? onSessionEdited;
+  final void Function(WorkbenchSessionSnapshot snapshot, ExportFormat format)?
+      onSessionExported;
   final List<BlendSource>? blendSources;
   final BlendConfiguration? initialBlendConfig;
   final List<StitchSource>? stitchSources;
@@ -59,6 +88,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _hasCustomFileName = false;
   bool _hasCustomCalories = false;
   bool _hasCustomDeviceInfo = false;
+  late String _lastNotifiedTitle;
+  late String _lastNotifiedDescription;
   late SportType _sportType;
   double? _distanceOverrideMeters;
   ExportFormat _exportFormat = ExportFormat.fit;
@@ -78,18 +109,61 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     _stitchParts = widget.initialStitchParts;
     _stitchConfig = widget.initialStitchConfig;
     final activity = _activeResult.activity;
-    _titleController = TextEditingController(text: activity.title);
-    _descriptionController = TextEditingController(text: activity.description);
-    _sportType = activity.sportType;
-    _distanceOverrideController = TextEditingController();
-    _caloriesController = TextEditingController(
-      text: activity.calories?.toString() ?? '',
+    final initialEdit = widget.initialEdit;
+    _titleController = TextEditingController(
+      text: initialEdit?.title ?? activity.title,
     );
-    _deviceInfoController = TextEditingController(
-      text: activity.deviceInfo ?? '',
+    _descriptionController = TextEditingController(
+      text: initialEdit?.description ?? activity.description,
     );
+    _sportType = initialEdit?.sportType ?? activity.sportType;
+    _distanceOverrideMeters = initialEdit?.distanceOverrideMeters;
+    _distanceOverrideController = TextEditingController(
+      text: _distanceOverrideMeters != null
+          ? formatDistanceInput(
+              _distanceOverrideMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+
+    if (initialEdit?.clearCalories == true) {
+      _hasCustomCalories = true;
+      _caloriesController = TextEditingController();
+    } else if (initialEdit?.caloriesOverride != null) {
+      _hasCustomCalories = true;
+      _caloriesController = TextEditingController(
+        text: initialEdit!.caloriesOverride.toString(),
+      );
+    } else {
+      _caloriesController = TextEditingController(
+        text: activity.calories?.toString() ?? '',
+      );
+    }
+
+    if (initialEdit?.clearDeviceInfo == true) {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoController = TextEditingController();
+    } else if (initialEdit?.deviceInfoOverride != null) {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoController = TextEditingController(
+        text: initialEdit!.deviceInfoOverride!,
+      );
+    } else {
+      _deviceInfoController = TextEditingController(
+        text: activity.deviceInfo ?? '',
+      );
+    }
+
+    if (initialEdit != null && initialEdit.strippedChannels.isNotEmpty) {
+      _strippedChannels.addAll(initialEdit.strippedChannels);
+    }
+
     _fileNameController = TextEditingController(text: _smartDefaultFileName);
+    _lastNotifiedTitle = _titleController.text;
+    _lastNotifiedDescription = _descriptionController.text;
     _titleController.addListener(_onTitleChanged);
+    _descriptionController.addListener(_onDescriptionChanged);
     _loadVisualInspectorData();
   }
 
@@ -106,9 +180,52 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onTitleChanged() {
+    if (_titleController.text == _lastNotifiedTitle) return;
+    _lastNotifiedTitle = _titleController.text;
     if (!_hasCustomFileName) {
       _fileNameController.text = _smartDefaultFileName;
     }
+    _notifySessionEdited();
+  }
+
+  void _onDescriptionChanged() {
+    if (_descriptionController.text == _lastNotifiedDescription) return;
+    _lastNotifiedDescription = _descriptionController.text;
+    _notifySessionEdited();
+  }
+
+  WorkbenchSessionSnapshot _buildSessionSnapshot() {
+    final edit = _currentEdit;
+    final persistedEdit = ActivityEdit(
+      title: edit.title,
+      description: edit.description,
+      sportType: edit.sportType,
+      distanceOverrideMeters: edit.distanceOverrideMeters,
+      caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
+      clearCalories: _hasCustomCalories ? edit.clearCalories : false,
+      deviceInfoOverride:
+          _hasCustomDeviceInfo ? edit.deviceInfoOverride : null,
+      clearDeviceInfo: _hasCustomDeviceInfo ? edit.clearDeviceInfo : false,
+      strippedChannels: edit.strippedChannels,
+    );
+    final diagnostics = CoreEngine.analyzeDistance(
+      _activeResult.activity,
+      isImperial: false,
+      distanceOverrideMeters: _distanceOverrideMeters,
+    );
+    return WorkbenchSessionSnapshot(
+      title: edit.title ?? _activeResult.activity.title,
+      sportType: _sportType,
+      distanceMeters: diagnostics.effectiveDistanceMeters,
+      duration: _activeResult.summary.duration,
+      edit: persistedEdit,
+      blendConfig: _blendConfig,
+      stitchConfig: _stitchConfig,
+    );
+  }
+
+  void _notifySessionEdited() {
+    widget.onSessionEdited?.call(_buildSessionSnapshot());
   }
 
   Future<void> _loadVisualInspectorData() async {
@@ -172,6 +289,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     );
     if (!mounted) return;
     await _applyRecomputedResult(blended, syncSportType: true);
+    _notifySessionEdited();
   }
 
   Future<void> _updateStitchConfig(StitchConfiguration nextConfig) async {
@@ -187,6 +305,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       stitched.asParseResult,
       nextStitchParts: stitched.parts,
     );
+    _notifySessionEdited();
   }
 
   void _onBaseTimelineChanged(String? newBaseId) {
@@ -240,6 +359,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   @override
   void dispose() {
     _titleController.removeListener(_onTitleChanged);
+    _descriptionController.removeListener(_onDescriptionChanged);
     _titleController.dispose();
     _descriptionController.dispose();
     _fileNameController.dispose();
@@ -299,6 +419,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     setState(() {
       _hasCustomCalories = true;
     });
+    _notifySessionEdited();
   }
 
   void _clearCalories() {
@@ -306,12 +427,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _hasCustomCalories = true;
       _caloriesController.clear();
     });
+    _notifySessionEdited();
   }
 
   void _onDeviceInfoChanged(String value) {
     setState(() {
       _hasCustomDeviceInfo = true;
     });
+    _notifySessionEdited();
   }
 
   void _clearDeviceInfo() {
@@ -319,6 +442,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _hasCustomDeviceInfo = true;
       _deviceInfoController.clear();
     });
+    _notifySessionEdited();
   }
 
   void _toggleStrippableChannel(StrippableChannel channel, bool keep) {
@@ -329,6 +453,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _strippedChannels.add(channel);
       }
     });
+    _notifySessionEdited();
   }
 
   void _setDistanceOverride(double targetMeters) {
@@ -339,6 +464,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         units: widget.unitSystem,
       );
     });
+    _notifySessionEdited();
   }
 
   void _onDistanceOverrideChanged(String raw) {
@@ -348,6 +474,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         units: widget.unitSystem,
       );
     });
+    _notifySessionEdited();
   }
 
   void _clearDistanceOverride() {
@@ -355,6 +482,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _distanceOverrideMeters = null;
       _distanceOverrideController.clear();
     });
+    _notifySessionEdited();
   }
 
   String get _smartDefaultFileName => buildSmartExportFileName(
@@ -407,6 +535,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         bytes: result.bytes,
       );
       if (!mounted) return;
+      if (saved) {
+        widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
+      }
       setState(() {
         _exportStatusMessage = saved
             ? 'Export File saved as $fileName.'
@@ -432,6 +563,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         bytes: result.bytes,
       );
       if (!mounted) return;
+      widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
       setState(() {
         _exportStatusMessage = 'Shared $fileName.';
       });
@@ -583,6 +715,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   onSportChanged: (sport) {
                     if (sport != null) {
                       setState(() => _sportType = sport);
+                      _notifySessionEdited();
                     }
                   },
                   blendSources: widget.blendSources,

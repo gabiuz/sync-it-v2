@@ -7,7 +7,11 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _FakePlatformIoPort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _FakePlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _FakePlatformIoPort({this.nextPickedFile});
 
   PickedSourceFile? nextPickedFile;
@@ -166,7 +170,7 @@ void main() {
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
 
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await _pumpUntilSettledAsync(tester);
 
@@ -225,7 +229,7 @@ void main() {
     );
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await _pumpUntilSettledAsync(tester);
 
@@ -251,7 +255,7 @@ void main() {
     );
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await _pumpUntilSettledAsync(tester);
 
@@ -291,7 +295,7 @@ void main() {
     );
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await _pumpUntilSettledAsync(tester);
 

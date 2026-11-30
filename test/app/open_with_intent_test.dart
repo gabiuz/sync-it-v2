@@ -7,7 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _IntentFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _IntentFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _IntentFakePort({this.initialBatch});
 
   IncomingSourceBatch? initialBatch;
@@ -153,7 +157,7 @@ void main() {
       await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await _settleIsolateWork(tester);
 
-      expect(find.byKey(const Key('import-source-button')), findsNothing);
+      expect(find.byKey(const Key('speed-dial-fab')), findsNothing);
       expect(find.text('Overview'), findsOneWidget);
       expect(find.text('Edit & Channels'), findsOneWidget);
       expect(find.text('Export'), findsOneWidget);
@@ -314,7 +318,7 @@ void main() {
       );
       await _settleIsolateWork(tester);
 
-      expect(find.byKey(const Key('import-source-button')), findsOneWidget);
+      expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
       expect(find.textContaining('Unsupported file type'), findsOneWidget);
       expect(
         find.textContaining(
@@ -330,7 +334,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('import-source-button')), findsOneWidget);
+      expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
       expect(
         find.text('Unable to read shared file "broken.fit".'),
         findsOneWidget,

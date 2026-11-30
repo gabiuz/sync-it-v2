@@ -56,4 +56,30 @@ abstract interface class PlatformIoPort {
 
   /// Stream of Source File batches delivered while the app is already running.
   Stream<IncomingSourceBatch> get incomingSourceBatches;
+
+  /// Reads the persisted Recent Sessions JSON index from app-private storage,
+  /// or returns `null` if no history has been saved yet.
+  Future<String?> readRecentSessionsIndex();
+
+  /// Writes the Recent Sessions JSON index to app-private storage.
+  Future<void> writeRecentSessionsIndex(String json);
+
+  /// Saves a cached Source File for [sessionId] in app-private storage.
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+  });
+
+  /// Reads a cached Source File for [sessionId], or `null` if missing.
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  });
+
+  /// Deletes cached Source Files for [sessionId] from app-private storage.
+  Future<void> deleteRecentSessionFiles(String sessionId);
+
+  /// Deletes all cached Recent Session files and index from app-private storage.
+  Future<void> clearAllRecentSessionFiles();
 }
