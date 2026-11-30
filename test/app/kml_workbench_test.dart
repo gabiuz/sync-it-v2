@@ -8,7 +8,11 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _FakeKmlPlatformIoPort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _FakeKmlPlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _FakeKmlPlatformIoPort({
     this.nextPickedFile,
     this.pickedFiles = const [],
@@ -161,7 +165,7 @@ void main() {
       addTearDown(fakePort.dispose);
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _settleIsolateWork(tester);
 
       // Overview: zero-bpm HR dropout banner & stats
@@ -273,7 +277,7 @@ void main() {
       addTearDown(fakePort.dispose);
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _settleIsolateWork(tester);
 
       await tester.tap(find.text('Edit & Channels'));
@@ -335,7 +339,7 @@ void main() {
       addTearDown(fakePort.dispose);
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _settleIsolateWork(tester);
 
       expect(find.textContaining('<LineString>'), findsOneWidget);
@@ -344,7 +348,7 @@ void main() {
         fileName: 'broken.kml',
         bytes: _utf8('<kml><Document><broken'),
       );
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _settleIsolateWork(tester);
 
       expect(find.textContaining('Corrupted KML XML'), findsOneWidget);
@@ -474,7 +478,7 @@ void main() {
       addTearDown(fakePort.dispose);
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
-      await tester.tap(find.byKey(const Key('stitch-parts-button')));
+      await tapSpeedDialAction(tester, const Key('stitch-parts-button'));
       await _settleIsolateWork(tester);
 
       // Initially preserves gap: 06:00 -> 06:20 = 20:00

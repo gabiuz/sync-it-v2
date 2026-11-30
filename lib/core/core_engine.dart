@@ -7,11 +7,13 @@ import 'fit_codec.dart';
 import 'gpx_codec.dart';
 import 'kml_codec.dart';
 import 'models.dart';
+import 'recent_sessions.dart';
 import 'sequential_stitcher.dart';
 import 'summary_calculator.dart';
 import 'tcx_codec.dart';
 
 export 'models.dart';
+export 'recent_sessions.dart';
 
 /// Pure-Dart Core Engine Seam (zero Flutter imports).
 class CoreEngine {
@@ -277,5 +279,36 @@ class CoreEngine {
           : MultiFileCombinationMode.sequentialStitching,
       overlapDuration: maxOverlap,
     );
+  }
+
+  /// Maximum number of Recent Sessions retained in local history.
+  static const int maxRecentSessions = RecentSessionStore.maxItems;
+
+  /// Encodes [sessions] sorted most-recently-updated first into JSON.
+  static String encodeRecentSessions(List<RecentSession> sessions) {
+    return RecentSessionStore.encode(sessions);
+  }
+
+  /// Decodes a Recent Sessions JSON payload into sessions sorted newest-first.
+  static List<RecentSession> decodeRecentSessions(String rawJson) {
+    return RecentSessionStore.decode(rawJson);
+  }
+
+  /// Upserts [session] in place by id, sorts newest-first, and prunes any
+  /// entries beyond [maxItems].
+  static RecentSessionUpsertResult upsertRecentSession(
+    List<RecentSession> existing,
+    RecentSession session, {
+    int maxItems = maxRecentSessions,
+  }) {
+    return RecentSessionStore.upsert(existing, session, maxItems: maxItems);
+  }
+
+  /// Removes the session matching [sessionId].
+  static List<RecentSession> removeRecentSession(
+    List<RecentSession> existing,
+    String sessionId,
+  ) {
+    return RecentSessionStore.remove(existing, sessionId);
   }
 }

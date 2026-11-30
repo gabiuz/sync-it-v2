@@ -10,6 +10,8 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
+import 'test_helpers.dart';
+
 // 1x1 transparent PNG bytes.
 final _transparentPng = Uint8List.fromList(const [
   0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -129,7 +131,9 @@ class _FakeTileHttpResponse extends Stream<List<int>>
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-class _InspectorFakePort implements PlatformIoPort {
+class _InspectorFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _InspectorFakePort({
     required this.nextPickedFile,
     required this.online,
@@ -291,7 +295,7 @@ void main() {
         );
 
         await tester.pumpWidget(GpxLabApp(platformIoPort: port));
-        await tester.tap(find.byKey(const Key('import-source-button')));
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
         await _pumpUntilSettledAsync(tester);
 
         expect(find.byType(FlutterMap), findsOneWidget);
@@ -348,7 +352,7 @@ void main() {
       );
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(seconds: 1));
@@ -374,7 +378,7 @@ void main() {
       );
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(seconds: 1));
@@ -401,7 +405,7 @@ void main() {
       );
 
       await tester.pumpWidget(GpxLabApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
 
       expect(find.byKey(const Key('mapless-indoor-state')), findsOneWidget);

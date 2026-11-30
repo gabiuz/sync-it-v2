@@ -67,11 +67,16 @@ class _GpxLabShell extends StatefulWidget {
 class _GpxLabShellState extends State<_GpxLabShell> {
   ParseResult? _parseResult;
   String? _sourceFileName;
+  ActivityEdit? _initialEdit;
+  String? _activeSessionId;
   List<BlendSource>? _blendSources;
   BlendConfiguration? _blendConfig;
   List<StitchSource>? _stitchSources;
   List<StitchedPartInfo>? _stitchParts;
   StitchConfiguration? _stitchConfig;
+  List<RecentSession> _recentSessions = const [];
+  Future<void>? _initialLoadFuture;
+  int _sessionSeq = 0;
   bool _isLoading = false;
   String? _errorMessage;
   StreamSubscription<IncomingSourceBatch>? _incomingSub;
@@ -81,7 +86,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     super.initState();
     _incomingSub =
         widget.platformIoPort.incomingSourceBatches.listen(_handleIncomingBatch);
-    _consumeInitialIncomingSources();
+    _initialLoadFuture = _loadRecentSessions();
+    _initializeShell();
   }
 
   @override
@@ -91,6 +97,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       _incomingSub?.cancel();
       _incomingSub = widget.platformIoPort.incomingSourceBatches
           .listen(_handleIncomingBatch);
+      _initialLoadFuture = _loadRecentSessions();
     }
   }
 
@@ -98,6 +105,298 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   void dispose() {
     _incomingSub?.cancel();
     super.dispose();
+  }
+
+  Future<void> _initializeShell() async {
+    await _initialLoadFuture;
+    await _consumeInitialIncomingSources();
+  }
+
+  Future<void> _loadRecentSessions() async {
+    final raw = await widget.platformIoPort.readRecentSessionsIndex();
+    if (!mounted) return;
+    if (raw == null || raw.trim().isEmpty) {
+      setState(() => _recentSessions = const []);
+      return;
+    }
+    setState(() {
+      _recentSessions = CoreEngine.decodeRecentSessions(raw);
+    });
+  }
+
+  Future<void> _persistRecentSessions(
+    List<RecentSession> nextSessions, {
+    List<RecentSession> pruned = const [],
+  }) async {
+    await widget.platformIoPort.writeRecentSessionsIndex(
+      CoreEngine.encodeRecentSessions(nextSessions),
+    );
+    for (final removed in pruned) {
+      await widget.platformIoPort.deleteRecentSessionFiles(removed.id);
+    }
+  }
+
+  static String _sanitizeStoredFileName(int index, String fileName) {
+    final safe = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    return '${index}_${safe.isEmpty ? 'source.gpx' : safe}';
+  }
+
+  Future<String> _recordNewSession({
+    required RecentSessionMode mode,
+    required List<PickedSourceFile> files,
+    required ParseResult result,
+    BlendConfiguration? blendConfig,
+    StitchConfiguration? stitchConfig,
+  }) async {
+    await _initialLoadFuture;
+    final now = DateTime.now().toUtc();
+    final sessionId = 'session-${now.microsecondsSinceEpoch}-${_sessionSeq++}';
+    final refs = <RecentSessionSourceRef>[];
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      final storedName = _sanitizeStoredFileName(i, file.fileName);
+      await widget.platformIoPort.writeRecentSessionSourceFile(
+        sessionId: sessionId,
+        storedFileName: storedName,
+        bytes: file.bytes,
+      );
+      refs.add(
+        RecentSessionSourceRef(
+          fileName: file.fileName,
+          storedFileName: storedName,
+        ),
+      );
+    }
+
+    final distanceDiagnostics = CoreEngine.analyzeDistance(
+      result.activity,
+      isImperial: false,
+    );
+
+    final session = RecentSession(
+      id: sessionId,
+      mode: mode,
+      sources: List.unmodifiable(refs),
+      title: result.activity.title,
+      sportType: result.activity.sportType,
+      activityStartTime: result.summary.startTime,
+      distanceMeters: distanceDiagnostics.effectiveDistanceMeters,
+      duration: result.summary.duration,
+      createdAt: now,
+      updatedAt: now,
+      status: RecentSessionStatus.imported,
+      blendConfig: blendConfig,
+      stitchConfig: stitchConfig,
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, session);
+    if (mounted) {
+      setState(() {
+        _recentSessions = upsertResult.sessions;
+      });
+    } else {
+      _recentSessions = upsertResult.sessions;
+    }
+    await _persistRecentSessions(
+      upsertResult.sessions,
+      pruned: upsertResult.pruned,
+    );
+    return sessionId;
+  }
+
+  void _updateActiveSession(
+    WorkbenchSessionSnapshot snapshot, {
+    required RecentSessionStatus status,
+    ExportFormat? lastExportFormat,
+    bool clearLastExportFormat = false,
+  }) {
+    final sessionId = _activeSessionId;
+    if (sessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    final updated = _recentSessions[idx].copyWith(
+      title: snapshot.title,
+      sportType: snapshot.sportType,
+      distanceMeters: snapshot.distanceMeters,
+      duration: snapshot.duration,
+      edit: snapshot.edit,
+      blendConfig: snapshot.blendConfig,
+      stitchConfig: snapshot.stitchConfig,
+      status: status,
+      lastExportFormat: lastExportFormat,
+      clearLastExportFormat: clearLastExportFormat,
+      updatedAt: DateTime.now().toUtc(),
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    setState(() {
+      _recentSessions = upsertResult.sessions;
+    });
+    unawaited(
+      _persistRecentSessions(
+        upsertResult.sessions,
+        pruned: upsertResult.pruned,
+      ),
+    );
+  }
+
+  void _handleSessionEdited(WorkbenchSessionSnapshot snapshot) {
+    _updateActiveSession(
+      snapshot,
+      status: RecentSessionStatus.edited,
+      clearLastExportFormat: true,
+    );
+  }
+
+  void _handleSessionExported(
+    WorkbenchSessionSnapshot snapshot,
+    ExportFormat format,
+  ) {
+    _updateActiveSession(
+      snapshot,
+      status: RecentSessionStatus.exported,
+      lastExportFormat: format,
+    );
+  }
+
+  Future<void> _openRecentSession(RecentSession session) async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final pickedFiles = <PickedSourceFile>[];
+      for (final ref in session.sources) {
+        final bytes = await widget.platformIoPort.readRecentSessionSourceFile(
+          sessionId: session.id,
+          storedFileName: ref.storedFileName,
+        );
+        if (bytes == null) {
+          throw ActivityParseException(
+            'Cached Source File "${ref.fileName}" is missing from local storage.',
+          );
+        }
+        pickedFiles.add(
+          PickedSourceFile(fileName: ref.fileName, bytes: bytes),
+        );
+      }
+
+      final parsedList = await Future.wait(
+        pickedFiles.map(_parsePickedFile),
+      );
+      if (!mounted) return;
+
+      final touched = session.copyWith(updatedAt: DateTime.now().toUtc());
+      final upsertResult =
+          CoreEngine.upsertRecentSession(_recentSessions, touched);
+
+      if (session.mode == RecentSessionMode.blended && pickedFiles.length >= 2) {
+        final sources = <BlendSource>[
+          for (var i = 0; i < pickedFiles.length; i++)
+            BlendSource(
+              id: 'source-$i',
+              fileName: pickedFiles[i].fileName,
+              activity: parsedList[i].activity,
+              diagnostics: parsedList[i].diagnostics,
+            ),
+        ];
+        final config = session.blendConfig ??
+            CoreEngine.defaultBlendConfiguration(sources);
+        final blended =
+            await CoreEngine.blendActivitiesInIsolate(sources, config);
+        if (!mounted) return;
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = blended;
+          _sourceFileName = '${sources.length} Blended Files';
+          _blendSources = sources;
+          _blendConfig = config;
+          _stitchSources = null;
+          _stitchParts = null;
+          _stitchConfig = null;
+          _isLoading = false;
+        });
+      } else if (session.mode == RecentSessionMode.stitched &&
+          pickedFiles.length >= 2) {
+        final sources = <StitchSource>[
+          for (var i = 0; i < pickedFiles.length; i++)
+            StitchSource(
+              id: 'part-$i',
+              fileName: pickedFiles[i].fileName,
+              activity: parsedList[i].activity,
+              diagnostics: parsedList[i].diagnostics,
+            ),
+        ];
+        final config = session.stitchConfig ?? const StitchConfiguration();
+        final stitched =
+            await CoreEngine.stitchActivitiesInIsolate(sources, config);
+        if (!mounted) return;
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = stitched.asParseResult;
+          _sourceFileName = '${stitched.parts.length} Stitched Parts';
+          _blendSources = null;
+          _blendConfig = null;
+          _stitchSources = sources;
+          _stitchParts = stitched.parts;
+          _stitchConfig = config;
+          _isLoading = false;
+        });
+      } else {
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = parsedList.first;
+          _sourceFileName = pickedFiles.first.fileName;
+          _blendSources = null;
+          _blendConfig = null;
+          _stitchSources = null;
+          _stitchParts = null;
+          _stitchConfig = null;
+          _isLoading = false;
+        });
+      }
+
+      await _persistRecentSessions(
+        upsertResult.sessions,
+        pruned: upsertResult.pruned,
+      );
+    } on ActivityParseException catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError('Failed to reopen Recent Session: $e');
+    }
+  }
+
+  Future<void> _deleteRecentSession(RecentSession session) async {
+    await _initialLoadFuture;
+    final remaining =
+        CoreEngine.removeRecentSession(_recentSessions, session.id);
+    setState(() {
+      _recentSessions = remaining;
+      if (_activeSessionId == session.id) {
+        _activeSessionId = null;
+      }
+    });
+    await _persistRecentSessions(remaining, pruned: [session]);
+  }
+
+  Future<void> _clearHistory() async {
+    await _initialLoadFuture;
+    setState(() {
+      _recentSessions = const [];
+      _activeSessionId = null;
+    });
+    await widget.platformIoPort.clearAllRecentSessionFiles();
   }
 
   Future<void> _consumeInitialIncomingSources() async {
@@ -110,6 +409,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     setState(() {
       _parseResult = null;
       _sourceFileName = null;
+      _initialEdit = null;
+      _activeSessionId = null;
       _blendSources = null;
       _blendConfig = null;
       _stitchSources = null;
@@ -155,9 +456,17 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         final picked = batch.files.single;
         final result = await _parsePickedFile(picked);
         if (!mounted) return;
+        final sessionId = await _recordNewSession(
+          mode: RecentSessionMode.single,
+          files: [picked],
+          result: result,
+        );
+        if (!mounted) return;
         setState(() {
           _parseResult = result;
           _sourceFileName = picked.fileName;
+          _initialEdit = null;
+          _activeSessionId = sessionId;
           _blendSources = null;
           _blendConfig = null;
           _stitchSources = null;
@@ -311,9 +620,17 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
       final result = await _parsePickedFile(picked);
       if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.single,
+        files: [picked],
+        result: result,
+      );
+      if (!mounted) return;
       setState(() {
         _parseResult = result;
         _sourceFileName = picked.fileName;
+        _initialEdit = null;
+        _activeSessionId = sessionId;
         _blendSources = null;
         _blendConfig = null;
         _stitchSources = null;
@@ -410,9 +727,18 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       final config = CoreEngine.defaultBlendConfiguration(sources);
       final blended = await CoreEngine.blendActivitiesInIsolate(sources, config);
       if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.blended,
+        files: entries.map((e) => e.file).toList(),
+        result: blended,
+        blendConfig: config,
+      );
+      if (!mounted) return;
       setState(() {
         _parseResult = blended;
         _sourceFileName = '${sources.length} Blended Files';
+        _initialEdit = null;
+        _activeSessionId = sessionId;
         _blendSources = sources;
         _blendConfig = config;
         _stitchSources = null;
@@ -457,9 +783,18 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         config,
       );
       if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.stitched,
+        files: entries.map((e) => e.file).toList(),
+        result: stitched.asParseResult,
+        stitchConfig: config,
+      );
+      if (!mounted) return;
       setState(() {
         _parseResult = stitched.asParseResult;
         _sourceFileName = '${stitched.parts.length} Stitched Parts';
+        _initialEdit = null;
+        _activeSessionId = sessionId;
         _blendSources = null;
         _blendConfig = null;
         _stitchSources = sources;
@@ -512,6 +847,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         onImportTap: _importSourceFile,
         onBlendTap: _importBlendSources,
         onStitchTap: _importStitchSources,
+        recentSessions: _recentSessions,
+        onOpenSession: _openRecentSession,
+        onDeleteSession: _deleteRecentSession,
+        onClearHistory: _clearHistory,
+        unitSystem: widget.unitSystem,
+        themeMode: widget.themeMode,
+        onUnitSystemChanged: widget.onUnitSystemChanged,
+        onThemeModeChanged: widget.onThemeModeChanged,
         isLoading: _isLoading,
         errorMessage: _errorMessage,
       );
@@ -521,6 +864,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       key: ValueKey(result),
       initialResult: result,
       sourceFileName: _sourceFileName ?? 'activity.gpx',
+      initialEdit: _initialEdit,
+      onSessionEdited: _handleSessionEdited,
+      onSessionExported: _handleSessionExported,
       blendSources: _blendSources,
       initialBlendConfig: _blendConfig,
       stitchSources: _stitchSources,
@@ -534,6 +880,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       onClose: () => setState(() {
         _parseResult = null;
         _sourceFileName = null;
+        _initialEdit = null;
+        _activeSessionId = null;
         _blendSources = null;
         _blendConfig = null;
         _stitchSources = null;
