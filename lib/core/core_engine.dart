@@ -5,6 +5,7 @@ import 'channel_blender.dart';
 import 'display_geometry.dart';
 import 'fit_codec.dart';
 import 'gpx_codec.dart';
+import 'health_workout.dart';
 import 'kml_codec.dart';
 import 'models.dart';
 import 'recent_sessions.dart';
@@ -12,6 +13,7 @@ import 'sequential_stitcher.dart';
 import 'summary_calculator.dart';
 import 'tcx_codec.dart';
 
+export 'health_workout.dart';
 export 'models.dart';
 export 'recent_sessions.dart';
 
@@ -310,5 +312,18 @@ class CoreEngine {
     String sessionId,
   ) {
     return RecentSessionStore.remove(existing, sessionId);
+  }
+
+  /// Assembles an on-device Health Connect / Apple HealthKit [payload] into a
+  /// canonical [Activity], [ActivitySummary], and defensive [Diagnostic]s.
+  static ParseResult assembleHealthWorkout(HealthWorkoutPayload payload) {
+    return HealthWorkoutAssembler.assemble(payload);
+  }
+
+  /// Runs [assembleHealthWorkout] in a background Dart isolate.
+  static Future<ParseResult> assembleHealthWorkoutInIsolate(
+    HealthWorkoutPayload payload,
+  ) {
+    return Isolate.run(() => assembleHealthWorkout(payload));
   }
 }

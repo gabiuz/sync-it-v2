@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/core_engine.dart';
 import 'platform_io_port.dart';
 
 /// Production [PlatformIoPort] backed by file_picker, path_provider, and share_plus.
@@ -17,6 +18,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
   );
   static const EventChannel _incomingEventChannel = EventChannel(
     'com.gabiuz.gpx_lab/incoming_files_events',
+  );
+  static const MethodChannel _healthMethodChannel = MethodChannel(
+    'com.gabiuz.gpx_lab/health',
   );
 
   @override
@@ -262,6 +266,229 @@ class DevicePlatformIoPort implements PlatformIoPort {
     } catch (_) {
       // Ignore cleanup errors.
     }
+  }
+
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async {
+    try {
+      final raw = await _healthMethodChannel.invokeMethod<String>(
+        'checkAvailability',
+      );
+      switch (raw) {
+        case 'available':
+          return HealthPlatformAvailability.available;
+        case 'updateRequired':
+          return HealthPlatformAvailability.updateRequired;
+        default:
+          return HealthPlatformAvailability.unavailable;
+      }
+    } on MissingPluginException {
+      return HealthPlatformAvailability.unavailable;
+    } on PlatformException {
+      return HealthPlatformAvailability.unavailable;
+    }
+  }
+
+  @override
+  Future<HealthPermissionStatus> requestHealthPermissions() async {
+    try {
+      final raw = await _healthMethodChannel.invokeMethod<String>(
+        'requestPermissions',
+      );
+      switch (raw) {
+        case 'granted':
+          return HealthPermissionStatus.granted;
+        case 'denied':
+          return HealthPermissionStatus.denied;
+        default:
+          return HealthPermissionStatus.unavailable;
+      }
+    } on MissingPluginException {
+      return HealthPermissionStatus.unavailable;
+    } on PlatformException {
+      return HealthPermissionStatus.denied;
+    }
+  }
+
+  @override
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  }) async {
+    final rawList = await _healthMethodChannel.invokeMethod<List<dynamic>>(
+      'listRecentWorkouts',
+      <String, Object?>{'lookbackDays': lookback.inDays},
+    );
+    if (rawList == null) return const [];
+
+    final workouts = <HealthWorkoutSummary>[];
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final id = item['id'];
+      final startMs = item['startTimeMs'];
+      final endMs = item['endTimeMs'];
+      if (id is! String || startMs is! int || endMs is! int) continue;
+
+      final channels = <Channel>{};
+      final rawChannels = item['availableChannels'];
+      if (rawChannels is List) {
+        for (final ch in rawChannels) {
+          if (ch is String) {
+            for (final value in Channel.values) {
+              if (value.name == ch) {
+                channels.add(value);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      final rawDistance = item['distanceMeters'];
+      final rawCalories = item['calories'];
+      workouts.add(
+        HealthWorkoutSummary(
+          id: id,
+          title: item['title'] is String ? item['title'] as String : null,
+          sportType: HealthSportMapper.fromRaw(item['sportType']?.toString()),
+          startTime: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
+          endTime: DateTime.fromMillisecondsSinceEpoch(endMs, isUtc: true),
+          distanceMeters: rawDistance is num ? rawDistance.toDouble() : null,
+          calories: rawCalories is num ? rawCalories.round() : null,
+          sourceAppName: item['sourceAppName'] is String
+              ? item['sourceAppName'] as String
+              : null,
+          availableChannels: Set.unmodifiable(channels),
+        ),
+      );
+    }
+
+    workouts.sort((a, b) => b.startTime.compareTo(a.startTime));
+    return workouts;
+  }
+
+  @override
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  ) async {
+    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
+      'readWorkoutPayload',
+      <String, Object?>{
+        'id': workout.id,
+        'startTimeMs': workout.startTime.toUtc().millisecondsSinceEpoch,
+        'endTimeMs': workout.endTime.toUtc().millisecondsSinceEpoch,
+      },
+    );
+    if (raw == null) {
+      return HealthWorkoutPayload(summary: workout);
+    }
+
+    final routePoints = <HealthRoutePoint>[];
+    final rawRoute = raw['routePoints'];
+    if (rawRoute is List) {
+      for (final pt in rawRoute) {
+        if (pt is! Map) continue;
+        final ts = pt['timestampMs'];
+        final lat = pt['latitude'];
+        final lon = pt['longitude'];
+        if (ts is! int || lat is! num || lon is! num) continue;
+        final ele = pt['elevationMeters'];
+        routePoints.add(
+          HealthRoutePoint(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            latitude: lat.toDouble(),
+            longitude: lon.toDouble(),
+            elevationMeters: ele is num ? ele.toDouble() : null,
+          ),
+        );
+      }
+    }
+
+    final hrSamples = <HealthHeartRateSample>[];
+    final rawHr = raw['heartRateSamples'];
+    if (rawHr is List) {
+      for (final s in rawHr) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final bpm = s['bpm'];
+        if (ts is! int || bpm is! num) continue;
+        hrSamples.add(
+          HealthHeartRateSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            bpm: bpm.round(),
+          ),
+        );
+      }
+    }
+
+    final cadenceSamples = <HealthCadenceSample>[];
+    final rawCadence = raw['cadenceSamples'];
+    if (rawCadence is List) {
+      for (final s in rawCadence) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final rpm = s['rpm'];
+        if (ts is! int || rpm is! num) continue;
+        cadenceSamples.add(
+          HealthCadenceSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            rpm: rpm.round(),
+          ),
+        );
+      }
+    }
+
+    final stepIntervals = <HealthStepIntervalSample>[];
+    final rawSteps = raw['stepIntervals'];
+    if (rawSteps is List) {
+      for (final s in rawSteps) {
+        if (s is! Map) continue;
+        final sStart = s['startTimeMs'];
+        final sEnd = s['endTimeMs'];
+        final steps = s['steps'];
+        if (sStart is! int || sEnd is! int || steps is! num) continue;
+        stepIntervals.add(
+          HealthStepIntervalSample(
+            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
+            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
+            steps: steps.round(),
+          ),
+        );
+      }
+    }
+
+    final distanceSamples = <HealthDistanceSample>[];
+    final rawDistances = raw['distanceSamples'];
+    if (rawDistances is List) {
+      for (final s in rawDistances) {
+        if (s is! Map) continue;
+        final sStart = s['startTimeMs'];
+        final sEnd = s['endTimeMs'];
+        final dist = s['distanceMeters'];
+        if (sStart is! int || sEnd is! int || dist is! num) continue;
+        distanceSamples.add(
+          HealthDistanceSample(
+            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
+            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
+            distanceMeters: dist.toDouble(),
+          ),
+        );
+      }
+    }
+
+    final totalDist = raw['totalDistanceMeters'];
+    final totalCal = raw['totalCalories'];
+
+    return HealthWorkoutPayload(
+      summary: workout,
+      routePoints: routePoints,
+      heartRateSamples: hrSamples,
+      cadenceSamples: cadenceSamples,
+      stepIntervals: stepIntervals,
+      distanceSamples: distanceSamples,
+      totalDistanceMeters:
+          totalDist is num ? totalDist.toDouble() : workout.distanceMeters,
+      totalCalories: totalCal is num ? totalCal.round() : workout.calories,
+    );
   }
 
   static String _mimeTypeForFileName(String fileName) {

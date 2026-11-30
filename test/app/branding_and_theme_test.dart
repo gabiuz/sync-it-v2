@@ -9,7 +9,9 @@ import 'package:gpx_lab/app/gpx_lab_theme.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _IdleFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _IdleFakePort with NoOpHealthPortMixin implements PlatformIoPort {
   const _IdleFakePort();
 
   @override

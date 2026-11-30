@@ -2,11 +2,37 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
+
+/// Default no-op implementation of the on-device Health methods on
+/// [PlatformIoPort] for widget tests that do not exercise Health import.
+mixin NoOpHealthPortMixin implements PlatformIoPort {
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async =>
+      HealthPlatformAvailability.unavailable;
+
+  @override
+  Future<HealthPermissionStatus> requestHealthPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  }) async =>
+      const [];
+
+  @override
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  ) async =>
+      HealthWorkoutPayload(summary: workout);
+}
 
 /// Default in-memory implementation of the Recent Sessions persistence methods
 /// on [PlatformIoPort] for widget tests.
-mixin InMemoryRecentSessionsPortMixin implements PlatformIoPort {
+mixin InMemoryRecentSessionsPortMixin on Object
+    implements PlatformIoPort, NoOpHealthPortMixin {
   String? recentSessionsIndexJson;
   final Map<String, Map<String, Uint8List>> cachedSessionFiles =
       <String, Map<String, Uint8List>>{};
@@ -47,6 +73,26 @@ mixin InMemoryRecentSessionsPortMixin implements PlatformIoPort {
     recentSessionsIndexJson = null;
     cachedSessionFiles.clear();
   }
+
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async =>
+      HealthPlatformAvailability.unavailable;
+
+  @override
+  Future<HealthPermissionStatus> requestHealthPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  }) async =>
+      const [];
+
+  @override
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  ) async =>
+      HealthWorkoutPayload(summary: workout);
 }
 
 /// Opens the bottom-right Speed-Dial FAB on the home screen and taps [actionKey].

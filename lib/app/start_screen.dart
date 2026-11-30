@@ -10,6 +10,7 @@ class StartScreen extends StatefulWidget {
   const StartScreen({
     super.key,
     required this.onImportTap,
+    this.onHealthImportTap,
     this.onBlendTap,
     this.onStitchTap,
     this.recentSessions = const [],
@@ -25,6 +26,7 @@ class StartScreen extends StatefulWidget {
   });
 
   final VoidCallback onImportTap;
+  final VoidCallback? onHealthImportTap;
   final VoidCallback? onBlendTap;
   final VoidCallback? onStitchTap;
   final List<RecentSession> recentSessions;
@@ -326,6 +328,16 @@ class _StartScreenState extends State<StartScreen>
                     label: 'Blend Channels',
                     icon: Icons.layers_outlined,
                     onTap: () => _selectSpeedDialAction(widget.onBlendTap!),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.onHealthImportTap != null) ...[
+                  _SpeedDialActionItem(
+                    actionKey: const Key('import-health-button'),
+                    label: 'Import from Health',
+                    icon: Icons.monitor_heart_outlined,
+                    onTap: () =>
+                        _selectSpeedDialAction(widget.onHealthImportTap!),
                   ),
                   const SizedBox(height: 12),
                 ],
