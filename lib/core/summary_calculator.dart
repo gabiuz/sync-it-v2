@@ -403,9 +403,11 @@ class SummaryCalculator {
     final stripCad = stripped.contains(StrippableChannel.cadence);
     final stripPower = stripped.contains(StrippableChannel.power);
     final stripTemp = stripped.contains(StrippableChannel.temperature);
-    final stripCalories = stripped.contains(StrippableChannel.calories);
+    final stripCalories =
+        edit.clearCalories || stripped.contains(StrippableChannel.calories);
     final stripLaps = stripped.contains(StrippableChannel.laps);
-    final stripDeviceInfo = stripped.contains(StrippableChannel.deviceInfo);
+    final stripDeviceInfo =
+        edit.clearDeviceInfo || stripped.contains(StrippableChannel.deviceInfo);
 
     var points = baseActivity.trackpoints;
     if (stripGps && points.isNotEmpty) {
@@ -447,9 +449,15 @@ class SummaryCalculator {
       );
     }
 
-    final effectiveCalories = stripCalories ? null : baseActivity.calories;
-    final effectiveDeviceInfo =
-        stripDeviceInfo ? null : baseActivity.deviceInfo;
+    final effectiveCalories =
+        stripCalories ? null : (edit.caloriesOverride ?? baseActivity.calories);
+    final effectiveDeviceInfo = stripDeviceInfo
+        ? null
+        : (edit.deviceInfoOverride != null
+            ? (edit.deviceInfoOverride!.trim().isEmpty
+                ? null
+                : edit.deviceInfoOverride!.trim())
+            : baseActivity.deviceInfo);
 
     final List<Lap> effectiveLaps;
     if (stripLaps && strippedPoints.isNotEmpty) {
@@ -462,20 +470,31 @@ class SummaryCalculator {
         ),
       ];
     } else {
-      effectiveLaps = baseActivity.laps
-          .map(
-            (lap) => Lap(
-              startTime: lap.startTime,
-              endTime: lap.endTime,
-              distanceMeters: lap.distanceMeters,
-              avgHeartRateBpm: stripHr ? null : lap.avgHeartRateBpm,
-              maxHeartRateBpm: stripHr ? null : lap.maxHeartRateBpm,
-              avgCadenceRpm: stripCad ? null : lap.avgCadenceRpm,
-              maxCadenceRpm: stripCad ? null : lap.maxCadenceRpm,
-              calories: stripCalories ? null : lap.calories,
-            ),
-          )
-          .toList();
+      final redistributedLapCalories =
+          (!stripCalories && edit.caloriesOverride != null)
+              ? _distributeLapCalories(baseActivity.laps, effectiveCalories!)
+              : null;
+      effectiveLaps = [
+        for (var i = 0; i < baseActivity.laps.length; i++)
+          Lap(
+            startTime: baseActivity.laps[i].startTime,
+            endTime: baseActivity.laps[i].endTime,
+            distanceMeters: baseActivity.laps[i].distanceMeters,
+            avgHeartRateBpm:
+                stripHr ? null : baseActivity.laps[i].avgHeartRateBpm,
+            maxHeartRateBpm:
+                stripHr ? null : baseActivity.laps[i].maxHeartRateBpm,
+            avgCadenceRpm:
+                stripCad ? null : baseActivity.laps[i].avgCadenceRpm,
+            maxCadenceRpm:
+                stripCad ? null : baseActivity.laps[i].maxCadenceRpm,
+            calories: stripCalories
+                ? null
+                : (redistributedLapCalories != null
+                    ? redistributedLapCalories[i]
+                    : baseActivity.laps[i].calories),
+          ),
+      ];
     }
 
     return Activity(
@@ -526,6 +545,30 @@ class SummaryCalculator {
         ),
       );
     }
+    return result;
+  }
+
+  static List<int> _distributeLapCalories(List<Lap> laps, int totalCalories) {
+    if (laps.isEmpty) return const [];
+    if (laps.length == 1) return [totalCalories];
+    final totalMs = laps.fold<int>(
+      0,
+      (sum, lap) => sum + lap.duration.inMilliseconds,
+    );
+    final result = List<int>.filled(laps.length, 0);
+    if (totalMs <= 0) {
+      result[0] = totalCalories;
+      return result;
+    }
+    var assigned = 0;
+    for (var i = 0; i < laps.length - 1; i++) {
+      final share =
+          (totalCalories * (laps[i].duration.inMilliseconds / totalMs))
+              .floor();
+      result[i] = share;
+      assigned += share;
+    }
+    result[laps.length - 1] = totalCalories - assigned;
     return result;
   }
 
@@ -595,12 +638,9 @@ class SummaryCalculator {
         activity.availableChannels.contains(Channel.distance);
     final hasLaps =
         activity.laps.length > 1 && !stripped.contains(StrippableChannel.laps);
-    final hasCalories =
-        activity.calories != null &&
-        !stripped.contains(StrippableChannel.calories);
-    final hasPower =
-        activity.availableChannels.contains(Channel.power) &&
-        !stripped.contains(StrippableChannel.power);
+    final hasCalories = !edit.clearCalories &&
+        !stripped.contains(StrippableChannel.calories) &&
+        (edit.caloriesOverride ?? activity.calories) != null;
     final hasTemperature =
         activity.availableChannels.contains(Channel.temperature) &&
         !stripped.contains(StrippableChannel.temperature);
@@ -643,7 +683,7 @@ class SummaryCalculator {
             const ExportWarning(
               code: ExportWarningCode.tcxDropsTemperature,
               message:
-                  'TCX 2.0 does not support Temperature; temperature data will be dropped unless you export as FIT.',
+                  'TCX 2.0 does not support Temperature; temperature data will be dropped unless you export as FIT or GPX.',
             ),
           );
         }
@@ -676,15 +716,6 @@ class SummaryCalculator {
               code: ExportWarningCode.gpxDropsLapsAndCalories,
               message:
                   'GPX 1.1 does not carry structured Laps or Calories; choose FIT or TCX to preserve them.',
-            ),
-          );
-        }
-        if (hasPower || hasTemperature) {
-          warnings.add(
-            const ExportWarning(
-              code: ExportWarningCode.gpxDropsPowerAndTemperature,
-              message:
-                  'GPX 1.1 drops Power and Temperature channels; choose FIT to preserve all sensor channels.',
             ),
           );
         }

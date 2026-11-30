@@ -282,7 +282,17 @@ void main() {
       final gpsToggle = find.byKey(
         Key('channel-toggle-${StrippableChannel.gps.name}'),
       );
-      await tester.ensureVisible(gpsToggle);
+      final editScrollable = find
+          .descendant(
+            of: find.byKey(const Key('edit-tab-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        gpsToggle,
+        200.0,
+        scrollable: editScrollable,
+      );
       await tester.pumpAndSettle();
       await tester.tap(gpsToggle);
       await tester.pumpAndSettle();

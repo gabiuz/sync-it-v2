@@ -116,7 +116,6 @@ enum ExportWarningCode {
   gpxRequiresGps,
   gpxDropsCumulativeDistance,
   gpxDropsLapsAndCalories,
-  gpxDropsPowerAndTemperature,
   tcxNarrowsSportCategory,
   tcxDropsTemperature,
   kmlRequiresGps,
@@ -298,6 +297,10 @@ class ActivityEdit {
     this.description,
     this.sportType,
     this.distanceOverrideMeters,
+    this.caloriesOverride,
+    this.clearCalories = false,
+    this.deviceInfoOverride,
+    this.clearDeviceInfo = false,
     this.strippedChannels = const {},
   });
 
@@ -305,6 +308,10 @@ class ActivityEdit {
   final String? description;
   final SportType? sportType;
   final double? distanceOverrideMeters;
+  final int? caloriesOverride;
+  final bool clearCalories;
+  final String? deviceInfoOverride;
+  final bool clearDeviceInfo;
   final Set<StrippableChannel> strippedChannels;
 }
 

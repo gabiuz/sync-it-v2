@@ -148,38 +148,147 @@ void main() {
       await tester.tap(find.text('Edit & Channels'));
       await tester.pumpAndSettle();
 
-      // All 9 toggles are present
-      for (final channel in StrippableChannel.values) {
+      final editScrollable = find
+          .descendant(
+            of: find.byKey(const Key('edit-tab-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      // Editable Calories & Device / Creator Info fields replace toggles
+      expect(find.byKey(const Key('channel-toggle-calories')), findsNothing);
+      expect(find.byKey(const Key('channel-toggle-deviceInfo')), findsNothing);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('edit-calories-field')),
+        200.0,
+        scrollable: editScrollable,
+      );
+      expect(find.byKey(const Key('edit-calories-field')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('edit-device-info-field')),
+        200.0,
+        scrollable: editScrollable,
+      );
+      expect(find.byKey(const Key('edit-device-info-field')), findsOneWidget);
+
+      // Present channels & Laps are visible at the top
+      for (final channel in [
+        StrippableChannel.heartRate,
+        StrippableChannel.gps,
+        StrippableChannel.elevation,
+        StrippableChannel.laps,
+      ]) {
         final toggleFinder = find.byKey(Key('channel-toggle-${channel.name}'));
-        await tester.ensureVisible(toggleFinder);
+        await tester.scrollUntilVisible(
+          toggleFinder,
+          200.0,
+          scrollable: editScrollable,
+        );
         expect(toggleFinder, findsOneWidget);
       }
 
-      // Change sport to Hiking to verify TCX sport-narrowing warning later
+      // Absent sensor channels (cadence, power, temperature) are collapsed under "Not in this Source File"
+      final absentSection = find.byKey(const Key('absent-channels-section'));
+      await tester.scrollUntilVisible(
+        absentSection,
+        200.0,
+        scrollable: editScrollable,
+      );
+      expect(absentSection, findsOneWidget);
+      expect(find.text('Not in this Source File'), findsOneWidget);
+      expect(find.byKey(const Key('channel-toggle-cadence')), findsNothing);
+      expect(find.byKey(const Key('channel-toggle-power')), findsNothing);
+      await tester.tap(absentSection);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Channel Blending'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('channel-toggle-temperature')),
+        200.0,
+        scrollable: editScrollable,
+      );
+      expect(find.byKey(const Key('channel-toggle-cadence')), findsOneWidget);
+      expect(find.byKey(const Key('channel-toggle-power')), findsOneWidget);
+      expect(find.byKey(const Key('channel-toggle-temperature')), findsOneWidget);
+
+      // Scroll back up to sport dropdown
       final sportDropdown = find.byKey(const Key('edit-sport-dropdown'));
-      await tester.ensureVisible(sportDropdown);
+      await tester.scrollUntilVisible(
+        sportDropdown,
+        -200.0,
+        scrollable: editScrollable,
+      );
       await tester.pumpAndSettle();
       await tester.tap(sportDropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Hiking').last);
       await tester.pumpAndSettle();
 
-      // Strip Device / Creator Info -> inline note appears
-      final deviceToggle = find.byKey(
-        Key('channel-toggle-${StrippableChannel.deviceInfo.name}'),
+      // Override Device / Creator Info -> Overview reflects updated value, then Clear -> Strava note appears
+      final deviceField = find.byKey(const Key('edit-device-info-field'));
+      await tester.scrollUntilVisible(
+        deviceField,
+        200.0,
+        scrollable: editScrollable,
       );
-      await tester.ensureVisible(deviceToggle);
+      await tester.enterText(deviceField, 'Garmin Edge 840');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Overview'));
+      await tester.pumpAndSettle();
+      expect(find.text('Garmin Edge 840'), findsOneWidget);
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      final clearDeviceBtn = find.byKey(const Key('clear-device-info-button'));
+      await tester.scrollUntilVisible(
+        clearDeviceBtn,
+        200.0,
+        scrollable: editScrollable,
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('device-info-strip-note')), findsNothing);
-      await tester.tap(deviceToggle);
+      await tester.tap(clearDeviceBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('device-info-strip-note')), findsOneWidget);
       expect(find.textContaining('elevation correction'), findsOneWidget);
 
+      // Edit Calories -> Overview reflects updated value, Clear removes it
+      final caloriesField = find.byKey(const Key('edit-calories-field'));
+      await tester.scrollUntilVisible(
+        caloriesField,
+        -200.0,
+        scrollable: editScrollable,
+      );
+      await tester.enterText(caloriesField, '515');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Overview'));
+      await tester.pumpAndSettle();
+      expect(find.text('515 kcal'), findsOneWidget);
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      final clearCaloriesBtn = find.byKey(const Key('clear-calories-button'));
+      await tester.scrollUntilVisible(
+        clearCaloriesBtn,
+        200.0,
+        scrollable: editScrollable,
+      );
+      await tester.tap(clearCaloriesBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Overview'));
+      await tester.pumpAndSettle();
+      expect(find.text('515 kcal'), findsNothing);
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+
       // Strip Heart Rate and GPS Position
       for (final ch in [StrippableChannel.heartRate, StrippableChannel.gps]) {
         final finder = find.byKey(Key('channel-toggle-${ch.name}'));
-        await tester.ensureVisible(finder);
+        await tester.scrollUntilVisible(
+          finder,
+          200.0,
+          scrollable: editScrollable,
+        );
         await tester.pumpAndSettle();
         await tester.tap(finder);
         await tester.pumpAndSettle();
@@ -273,6 +382,123 @@ void main() {
         exportedFit.activity.trackpoints.last.cumulativeDistanceMeters,
         closeTo(1000.0, 0.5),
       );
+    },
+  );
+
+  testWidgets(
+    'Edit & Channels allows adding Calories and Device / Creator Info when absent from Source File',
+    (tester) async {
+      const bareGpx = '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Bare Walk</name>
+    <trkseg>
+      <trkpt lat="14.600000" lon="120.984000"><time>2026-11-20T06:00:00Z</time></trkpt>
+      <trkpt lat="14.601000" lon="120.984000"><time>2026-11-20T06:02:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+
+      final port = _InMemoryPlatformIoPort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'bare_walk.gpx',
+          bytes: _utf8(bareGpx),
+        ),
+      );
+
+      await _importRichTcx(tester, port);
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+
+      final editScrollable = find
+          .descendant(
+            of: find.byKey(const Key('edit-tab-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      final caloriesField = find.byKey(const Key('edit-calories-field'));
+      await tester.scrollUntilVisible(
+        caloriesField,
+        200.0,
+        scrollable: editScrollable,
+      );
+      // Invalid / non-finite / decimal calories input shows inline error without throwing
+      for (final invalid in ['Infinity', 'NaN', '-5', '12.6', 'abc']) {
+        await tester.enterText(caloriesField, invalid);
+        await tester.pumpAndSettle();
+        expect(find.text('Enter a whole number (0 or greater)'), findsOneWidget);
+      }
+
+      // While Calories is invalid, Export disables Save/Share with a blocking notice
+      await tester.tap(find.text('Export'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('export-invalid-calories-warning')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find.widgetWithText(FilledButton, 'Save FIT'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find.widgetWithText(OutlinedButton, 'Share FIT'),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      await tester.enterText(caloriesField, '280');
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a whole number (0 or greater)'), findsNothing);
+
+      final deviceField = find.byKey(const Key('edit-device-info-field'));
+      await tester.scrollUntilVisible(
+        deviceField,
+        200.0,
+        scrollable: editScrollable,
+      );
+      expect(find.byKey(const Key('device-info-strip-note')), findsNothing);
+      await tester.enterText(deviceField, 'Apple Watch Ultra');
+      await tester.pumpAndSettle();
+
+      // Clearing newly typed Device Info when Source File had none does not show Strava strip note
+      await tester.tap(find.byKey(const Key('clear-device-info-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('device-info-strip-note')), findsNothing);
+
+      await tester.enterText(deviceField, 'Apple Watch Ultra');
+      await tester.pumpAndSettle();
+
+      // Overview reflects added Calories and Device / Creator Info
+      await tester.tap(find.text('Overview'));
+      await tester.pumpAndSettle();
+      expect(find.text('280 kcal'), findsOneWidget);
+      expect(find.text('Apple Watch Ultra'), findsOneWidget);
+
+      // Export FIT preserves added Calories and Device / Creator Info
+      await tester.tap(find.text('Export'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save FIT'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(port.lastSavedBytes, isNotNull);
+      final exportedFit = CoreEngine.parseFit(port.lastSavedBytes!);
+      expect(exportedFit.activity.calories, 280);
+      expect(exportedFit.activity.deviceInfo, 'Apple Watch Ultra');
     },
   );
 }

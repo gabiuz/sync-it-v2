@@ -422,6 +422,8 @@ void main() {
         scrollable: overviewScrollable,
       );
       expect(find.byKey(const Key('chart-elevation-unavailable')), findsOneWidget);
+      expect(find.text('Not in file'), findsWidgets);
+      expect(find.text('Unavailable'), findsNothing);
     },
   );
 }

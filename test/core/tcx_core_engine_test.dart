@@ -671,5 +671,93 @@ void main() {
       expect(parsed.activity.deviceInfo, 'Huawei Health App');
       expect(parsed.summary.gpsDistanceMeters, closeTo(200.0, 0.01));
     });
+
+    test(
+      'parses decimal calories/cadence/runCadence/watts, case-insensitive XML tags, and Author fallback without fabricating missing channels',
+      () {
+        const hardenedTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<trainingcenterdatabase
+  xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+  <activities>
+    <activity Sport="Running">
+      <id>2026-11-20T06:00:00Z</id>
+      <lap StartTime="2026-11-20T06:00:00Z">
+        <totaltimeseconds>60.0</totaltimeseconds>
+        <distancemeters>250.0</distancemeters>
+        <calories>312.6</calories>
+        <track>
+          <trackpoint>
+            <time>2026-11-20T06:00:00Z</time>
+            <position>
+              <latitudedegrees>14.600000</latitudedegrees>
+              <longitudedegrees>120.984000</longitudedegrees>
+            </position>
+            <altitudemeters>10.0</altitudemeters>
+            <distancemeters>0.0</distancemeters>
+            <heartratebpm><value>148.0</value></heartratebpm>
+            <cadence>86.4</cadence>
+            <extensions>
+              <ns3:tpx>
+                <ns3:watts>245.7</ns3:watts>
+              </ns3:tpx>
+            </extensions>
+          </trackpoint>
+          <trackpoint>
+            <time>2026-11-20T06:01:00Z</time>
+            <position>
+              <latitudedegrees>14.602200</latitudedegrees>
+              <longitudedegrees>120.984000</longitudedegrees>
+            </position>
+            <altitudemeters>12.0</altitudemeters>
+            <distancemeters>250.0</distancemeters>
+            <extensions>
+              <ns3:tpx>
+                <ns3:runcadence>91.5</ns3:runcadence>
+              </ns3:tpx>
+            </extensions>
+          </trackpoint>
+        </track>
+      </lap>
+    </activity>
+  </activities>
+  <author>
+    <name>Coros Pace 3</name>
+  </author>
+</trainingcenterdatabase>''';
+
+        final parsed = CoreEngine.parseTcx(_utf8(hardenedTcx));
+        expect(parsed.activity.deviceInfo, 'Coros Pace 3');
+        expect(parsed.activity.calories, 313);
+        expect(parsed.activity.laps.single.calories, 313);
+
+        final p0 = parsed.activity.trackpoints[0];
+        expect(p0.heartRateBpm, 148);
+        expect(p0.cadenceRpm, 86);
+        expect(p0.powerWatts, 246);
+        expect(p0.temperatureCelsius, isNull);
+
+        // Second point has only runCadence; HR, power, and temperature must NOT be fabricated
+        final p1 = parsed.activity.trackpoints[1];
+        expect(p1.cadenceRpm, 92);
+        expect(p1.heartRateBpm, isNull);
+        expect(p1.powerWatts, isNull);
+        expect(p1.temperatureCelsius, isNull);
+
+        // Round-trip TCX export preserves Author fallback, rounded calories, and sensor channels
+        final exported = CoreEngine.exportTcx(
+          parsed.activity,
+          const ActivityEdit(),
+        );
+        final reparsed = CoreEngine.parseTcx(exported.bytes);
+        expect(reparsed.activity.deviceInfo, 'Coros Pace 3');
+        expect(reparsed.activity.calories, 313);
+        expect(reparsed.activity.trackpoints[0].heartRateBpm, 148);
+        expect(reparsed.activity.trackpoints[0].cadenceRpm, 86);
+        expect(reparsed.activity.trackpoints[0].powerWatts, 246);
+        expect(reparsed.activity.trackpoints[1].cadenceRpm, 92);
+        expect(reparsed.activity.trackpoints[1].heartRateBpm, isNull);
+      },
+    );
   });
 }

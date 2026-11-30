@@ -96,7 +96,7 @@ class _ChannelChartOrEmpty extends StatelessWidget {
           leading: Icon(icon, color: colors.onSurfaceVariant),
           title: Text(title),
           trailing: Text(
-            'Unavailable',
+            'Not in file',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
