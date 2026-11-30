@@ -27,6 +27,14 @@ mixin NoOpHealthPortMixin implements PlatformIoPort {
     HealthWorkoutSummary workout,
   ) async =>
       HealthWorkoutPayload(summary: workout);
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 }
 
 /// Default in-memory implementation of the Recent Sessions persistence methods
@@ -93,6 +101,14 @@ mixin InMemoryRecentSessionsPortMixin on Object
     HealthWorkoutSummary workout,
   ) async =>
       HealthWorkoutPayload(summary: workout);
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 }
 
 /// Opens the bottom-right Speed-Dial FAB on the home screen and taps [actionKey].

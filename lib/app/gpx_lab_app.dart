@@ -254,6 +254,66 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     );
   }
 
+  Future<void> _handleActivityEnriched(
+    Activity enrichedActivity,
+    WorkbenchSessionSnapshot snapshot,
+  ) async {
+    final sessionId = _activeSessionId;
+    if (sessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    // Cache a lossless FIT snapshot of the enriched Activity so reopening this
+    // Recent Session offline restores Heart Rate, Cadence, Calories, GPS, and
+    // recorded distance intact.
+    final fitSnapshot = enrichedActivity.trackpoints.length <= 2000
+        ? CoreEngine.exportFit(enrichedActivity, const ActivityEdit())
+        : await CoreEngine.exportFitInIsolate(
+            enrichedActivity,
+            const ActivityEdit(),
+          );
+    if (!mounted) return;
+
+    final existing = _recentSessions[idx];
+    final displayFileName = _healthCacheFileName(enrichedActivity);
+    const storedFileName = '0_enriched_health.fit';
+    await widget.platformIoPort.writeRecentSessionSourceFile(
+      sessionId: sessionId,
+      storedFileName: storedFileName,
+      bytes: fitSnapshot.bytes,
+    );
+    if (!mounted) return;
+
+    final updated = RecentSession(
+      id: existing.id,
+      mode: RecentSessionMode.single,
+      sources: List.unmodifiable([
+        RecentSessionSourceRef(
+          fileName: displayFileName,
+          storedFileName: storedFileName,
+        ),
+      ]),
+      title: snapshot.title,
+      sportType: snapshot.sportType,
+      activityStartTime: existing.activityStartTime,
+      distanceMeters: snapshot.distanceMeters,
+      duration: snapshot.duration,
+      createdAt: existing.createdAt,
+      updatedAt: DateTime.now().toUtc(),
+      status: RecentSessionStatus.edited,
+      edit: snapshot.edit,
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    setState(() {
+      _recentSessions = upsertResult.sessions;
+    });
+    await _persistRecentSessions(
+      upsertResult.sessions,
+      pruned: upsertResult.pruned,
+    );
+  }
+
   void _handleSessionExported(
     WorkbenchSessionSnapshot snapshot,
     ExportFormat format,
@@ -951,6 +1011,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       sourceFileName: _sourceFileName ?? 'activity.gpx',
       initialEdit: _initialEdit,
       onSessionEdited: _handleSessionEdited,
+      onActivityEnriched: _handleActivityEnriched,
       onSessionExported: _handleSessionExported,
       blendSources: _blendSources,
       initialBlendConfig: _blendConfig,

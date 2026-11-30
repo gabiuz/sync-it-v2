@@ -71,6 +71,7 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                 "requestPermissions" -> handleRequestPermissions(result)
                 "listRecentWorkouts" -> handleListRecentWorkouts(call, result)
                 "readWorkoutPayload" -> handleReadWorkoutPayload(call, result)
+                "readBiometrics" -> handleReadBiometrics(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -336,6 +337,90 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                 result.success(payload)
             } catch (e: Exception) {
                 result.error("HEALTH_PAYLOAD_ERROR", e.message, null)
+            }
+        }
+    }
+
+    private fun handleReadBiometrics(call: MethodCall, result: MethodChannel.Result) {
+        val status = HealthConnectClient.getSdkStatus(activity, PROVIDER_PACKAGE)
+        if (status != HealthConnectClient.SDK_AVAILABLE) {
+            result.success(null)
+            return
+        }
+
+        val startMs = call.argument<Long>("startTimeMs")
+        val endMs = call.argument<Long>("endTimeMs")
+        if (startMs == null || endMs == null) {
+            result.error("INVALID_ARGS", "Missing biometrics time range.", null)
+            return
+        }
+
+        val start = Instant.ofEpochMilli(startMs)
+        val end = Instant.ofEpochMilli(endMs)
+        val window = TimeRangeFilter.between(start, end)
+        val client = HealthConnectClient.getOrCreate(activity)
+
+        scope.launch {
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    val hrSamples = readAllRecords(client, HeartRateRecord::class, window)
+                        .flatMap { record ->
+                            record.samples.map { sample ->
+                                mapOf<String, Any?>(
+                                    "timestampMs" to sample.time.toEpochMilli(),
+                                    "bpm" to sample.beatsPerMinute.toInt(),
+                                )
+                            }
+                        }
+
+                    val cadenceSamples = readAllRecords(client, StepsCadenceRecord::class, window)
+                        .flatMap { record ->
+                            record.samples.map { sample ->
+                                mapOf<String, Any?>(
+                                    "timestampMs" to sample.time.toEpochMilli(),
+                                    "rpm" to sample.rate.toInt(),
+                                )
+                            }
+                        }
+
+                    val stepIntervals = readAllRecords(client, StepsRecord::class, window)
+                        .map { record ->
+                            mapOf<String, Any?>(
+                                "startTimeMs" to record.startTime.toEpochMilli(),
+                                "endTimeMs" to record.endTime.toEpochMilli(),
+                                "steps" to record.count.toInt(),
+                            )
+                        }
+
+                    val aggregate = runCatching {
+                        client.aggregate(
+                            AggregateRequest(
+                                metrics = setOf(
+                                    TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                                    ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                                ),
+                                timeRangeFilter = window,
+                            )
+                        )
+                    }.getOrNull()
+                    val totalCalories = aggregate
+                        ?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
+                        ?.inKilocalories
+                        ?: aggregate
+                            ?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+                            ?.inKilocalories
+                        ?: 0.0
+
+                    mapOf<String, Any?>(
+                        "heartRateSamples" to hrSamples,
+                        "cadenceSamples" to cadenceSamples,
+                        "stepIntervals" to stepIntervals,
+                        "totalCalories" to if (totalCalories > 0.0) totalCalories.toInt() else null,
+                    )
+                }
+                result.success(payload)
+            } catch (e: Exception) {
+                result.error("HEALTH_BIOMETRICS_ERROR", e.message, null)
             }
         }
     }

@@ -178,6 +178,8 @@ final class HealthKitBridge {
         self.handleListRecentWorkouts(lookbackDays: max(1, min(365, lookbackDays)), result: result)
       case "readWorkoutPayload":
         self.handleReadWorkoutPayload(arguments: call.arguments, result: result)
+      case "readBiometrics":
+        self.handleReadBiometrics(arguments: call.arguments, result: result)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -540,6 +542,109 @@ final class HealthKitBridge {
       if totalDistance > 0 {
         payload["totalDistanceMeters"] = totalDistance
       }
+      if totalCalories > 0 {
+        payload["totalCalories"] = Int(totalCalories.rounded())
+      }
+      result(payload)
+    }
+  }
+
+  private func handleReadBiometrics(arguments: Any?, result: @escaping FlutterResult) {
+    guard HKHealthStore.isHealthDataAvailable() else {
+      result(nil)
+      return
+    }
+    guard
+      let args = arguments as? [String: Any],
+      let startMs = args["startTimeMs"] as? Int,
+      let endMs = args["endTimeMs"] as? Int
+    else {
+      result(FlutterError(code: "INVALID_ARGS", message: "Missing biometrics time range.", details: nil))
+      return
+    }
+
+    let startDate = Date(timeIntervalSince1970: Double(startMs) / 1000.0)
+    let endDate = Date(timeIntervalSince1970: Double(endMs) / 1000.0)
+    let timePredicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
+
+    let group = DispatchGroup()
+    let lock = NSLock()
+
+    var hrSamples: [[String: Any]] = []
+    var stepIntervals: [[String: Any]] = []
+    var totalCalories: Double = 0
+
+    if let hrType = HKObjectType.quantityType(forIdentifier: .heartRate) {
+      group.enter()
+      let unit = HKUnit.count().unitDivided(by: .minute())
+      let query = HKSampleQuery(
+        sampleType: hrType,
+        predicate: timePredicate,
+        limit: HKObjectQueryNoLimit,
+        sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
+      ) { _, samples, _ in
+        let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
+          [
+            "timestampMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
+            "bpm": Int(s.quantity.doubleValue(for: unit).rounded()),
+          ]
+        }
+        lock.lock()
+        hrSamples.append(contentsOf: mapped)
+        lock.unlock()
+        group.leave()
+      }
+      healthStore.execute(query)
+    }
+
+    if let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) {
+      group.enter()
+      let query = HKSampleQuery(
+        sampleType: stepType,
+        predicate: timePredicate,
+        limit: HKObjectQueryNoLimit,
+        sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
+      ) { _, samples, _ in
+        let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
+          [
+            "startTimeMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
+            "endTimeMs": Int(s.endDate.timeIntervalSince1970 * 1000.0),
+            "steps": Int(s.quantity.doubleValue(for: .count()).rounded()),
+          ]
+        }
+        lock.lock()
+        stepIntervals.append(contentsOf: mapped)
+        lock.unlock()
+        group.leave()
+      }
+      healthStore.execute(query)
+    }
+
+    if let calType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
+      group.enter()
+      let query = HKSampleQuery(
+        sampleType: calType,
+        predicate: timePredicate,
+        limit: HKObjectQueryNoLimit,
+        sortDescriptors: nil
+      ) { _, samples, _ in
+        let sum = ((samples as? [HKQuantitySample]) ?? []).reduce(0.0) { acc, s in
+          acc + s.quantity.doubleValue(for: .kilocalorie())
+        }
+        lock.lock()
+        totalCalories += sum
+        lock.unlock()
+        group.leave()
+      }
+      healthStore.execute(query)
+    }
+
+    group.notify(queue: .main) {
+      var payload: [String: Any] = [
+        "heartRateSamples": hrSamples,
+        "cadenceSamples": [[String: Any]](),
+        "stepIntervals": stepIntervals,
+      ]
       if totalCalories > 0 {
         payload["totalCalories"] = Int(totalCalories.rounded())
       }

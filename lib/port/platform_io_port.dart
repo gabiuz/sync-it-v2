@@ -103,4 +103,13 @@ abstract interface class PlatformIoPort {
   Future<HealthWorkoutPayload> readHealthWorkoutPayload(
     HealthWorkoutSummary workout,
   );
+
+  /// Reads time-bounded heart rate, cadence/steps, and calorie telemetry from
+  /// on-device Health storage matching [startTime]..[endTime] (expanded by
+  /// [edgeTolerance]).
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  });
 }

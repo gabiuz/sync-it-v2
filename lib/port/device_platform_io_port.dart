@@ -403,58 +403,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
       }
     }
 
-    final hrSamples = <HealthHeartRateSample>[];
-    final rawHr = raw['heartRateSamples'];
-    if (rawHr is List) {
-      for (final s in rawHr) {
-        if (s is! Map) continue;
-        final ts = s['timestampMs'];
-        final bpm = s['bpm'];
-        if (ts is! int || bpm is! num) continue;
-        hrSamples.add(
-          HealthHeartRateSample(
-            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
-            bpm: bpm.round(),
-          ),
-        );
-      }
-    }
-
-    final cadenceSamples = <HealthCadenceSample>[];
-    final rawCadence = raw['cadenceSamples'];
-    if (rawCadence is List) {
-      for (final s in rawCadence) {
-        if (s is! Map) continue;
-        final ts = s['timestampMs'];
-        final rpm = s['rpm'];
-        if (ts is! int || rpm is! num) continue;
-        cadenceSamples.add(
-          HealthCadenceSample(
-            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
-            rpm: rpm.round(),
-          ),
-        );
-      }
-    }
-
-    final stepIntervals = <HealthStepIntervalSample>[];
-    final rawSteps = raw['stepIntervals'];
-    if (rawSteps is List) {
-      for (final s in rawSteps) {
-        if (s is! Map) continue;
-        final sStart = s['startTimeMs'];
-        final sEnd = s['endTimeMs'];
-        final steps = s['steps'];
-        if (sStart is! int || sEnd is! int || steps is! num) continue;
-        stepIntervals.add(
-          HealthStepIntervalSample(
-            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
-            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
-            steps: steps.round(),
-          ),
-        );
-      }
-    }
+    final hrSamples = _parseHeartRateSamples(raw['heartRateSamples']);
+    final cadenceSamples = _parseCadenceSamples(raw['cadenceSamples']);
+    final stepIntervals = _parseStepIntervals(raw['stepIntervals']);
 
     final distanceSamples = <HealthDistanceSample>[];
     final rawDistances = raw['distanceSamples'];
@@ -489,6 +440,102 @@ class DevicePlatformIoPort implements PlatformIoPort {
           totalDist is num ? totalDist.toDouble() : workout.distanceMeters,
       totalCalories: totalCal is num ? totalCal.round() : workout.calories,
     );
+  }
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async {
+    final queryStart = startTime.toUtc().subtract(edgeTolerance);
+    final queryEnd = endTime.toUtc().add(edgeTolerance);
+    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
+      'readBiometrics',
+      <String, Object?>{
+        'startTimeMs': queryStart.millisecondsSinceEpoch,
+        'endTimeMs': queryEnd.millisecondsSinceEpoch,
+      },
+    );
+    if (raw == null) {
+      return HealthBiometricsPayload(
+        startTime: startTime.toUtc(),
+        endTime: endTime.toUtc(),
+      );
+    }
+
+    final hrSamples = _parseHeartRateSamples(raw['heartRateSamples']);
+    final cadenceSamples = _parseCadenceSamples(raw['cadenceSamples']);
+    final stepIntervals = _parseStepIntervals(raw['stepIntervals']);
+
+    final totalCal = raw['totalCalories'];
+    return HealthBiometricsPayload(
+      startTime: startTime.toUtc(),
+      endTime: endTime.toUtc(),
+      heartRateSamples: hrSamples,
+      cadenceSamples: cadenceSamples,
+      stepIntervals: stepIntervals,
+      totalCalories: totalCal is num ? totalCal.round() : null,
+    );
+  }
+
+  static List<HealthHeartRateSample> _parseHeartRateSamples(dynamic rawHr) {
+    final hrSamples = <HealthHeartRateSample>[];
+    if (rawHr is List) {
+      for (final s in rawHr) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final bpm = s['bpm'];
+        if (ts is! int || bpm is! num) continue;
+        hrSamples.add(
+          HealthHeartRateSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            bpm: bpm.round(),
+          ),
+        );
+      }
+    }
+    return hrSamples;
+  }
+
+  static List<HealthCadenceSample> _parseCadenceSamples(dynamic rawCadence) {
+    final cadenceSamples = <HealthCadenceSample>[];
+    if (rawCadence is List) {
+      for (final s in rawCadence) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final rpm = s['rpm'];
+        if (ts is! int || rpm is! num) continue;
+        cadenceSamples.add(
+          HealthCadenceSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            rpm: rpm.round(),
+          ),
+        );
+      }
+    }
+    return cadenceSamples;
+  }
+
+  static List<HealthStepIntervalSample> _parseStepIntervals(dynamic rawSteps) {
+    final stepIntervals = <HealthStepIntervalSample>[];
+    if (rawSteps is List) {
+      for (final s in rawSteps) {
+        if (s is! Map) continue;
+        final sStart = s['startTimeMs'];
+        final sEnd = s['endTimeMs'];
+        final steps = s['steps'];
+        if (sStart is! int || sEnd is! int || steps is! num) continue;
+        stepIntervals.add(
+          HealthStepIntervalSample(
+            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
+            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
+            steps: steps.round(),
+          ),
+        );
+      }
+    }
+    return stepIntervals;
   }
 
   static String _mimeTypeForFileName(String fileName) {
