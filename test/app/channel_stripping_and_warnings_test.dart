@@ -424,13 +424,39 @@ void main() {
         200.0,
         scrollable: editScrollable,
       );
-      // Invalid / non-finite calories input shows inline error without throwing
-      for (final invalid in ['Infinity', 'NaN', '-5', 'abc']) {
+      // Invalid / non-finite / decimal calories input shows inline error without throwing
+      for (final invalid in ['Infinity', 'NaN', '-5', '12.6', 'abc']) {
         await tester.enterText(caloriesField, invalid);
         await tester.pumpAndSettle();
         expect(find.text('Enter a whole number (0 or greater)'), findsOneWidget);
       }
 
+      // While Calories is invalid, Export disables Save/Share with a blocking notice
+      await tester.tap(find.text('Export'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('export-invalid-calories-warning')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find.widgetWithText(FilledButton, 'Save FIT'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find.widgetWithText(OutlinedButton, 'Share FIT'),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
       await tester.enterText(caloriesField, '280');
       await tester.pumpAndSettle();
       expect(find.text('Enter a whole number (0 or greater)'), findsNothing);

@@ -259,12 +259,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final asInt = int.tryParse(trimmed);
-    if (asInt != null) return asInt >= 0 ? asInt : null;
-    final asDouble = double.tryParse(trimmed);
-    if (asDouble != null && asDouble.isFinite && asDouble >= 0) {
-      return asDouble.round();
-    }
-    return null;
+    return (asInt != null && asInt >= 0) ? asInt : null;
   }
 
   String? get _caloriesErrorText {
@@ -274,6 +269,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         ? 'Enter a whole number (0 or greater)'
         : null;
   }
+
+  bool get _hasInvalidCalories => _caloriesErrorText != null;
 
   ActivityEdit get _currentEdit {
     final rawCaloriesText = _caloriesController.text.trim();
@@ -485,7 +482,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           )
         : _activeResult.activity;
     final edit = _currentEdit;
-    final effectiveCalories = edit.clearCalories
+    final effectiveCalories = (edit.clearCalories || _hasInvalidCalories)
         ? null
         : (edit.caloriesOverride ?? _activeResult.summary.calories);
     final effectiveDeviceInfo = edit.clearDeviceInfo
@@ -604,6 +601,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                 _ExportTab(
                   exportFormat: _exportFormat,
                   hasDistanceOverride: _distanceOverrideMeters != null,
+                  hasInvalidCalories: _hasInvalidCalories,
                   exportWarnings: CoreEngine.analyzeExportWarnings(
                     _activeResult.activity,
                     _currentEdit,
@@ -1768,7 +1766,7 @@ class _EditTab extends StatelessWidget {
             ];
             final absentChannels = [
               for (final ch in sensorAndLapChannels)
-                if (!_isChannelPresent(ch)) ch,
+                if (ch != StrippableChannel.laps && !_isChannelPresent(ch)) ch,
             ];
 
             Widget buildChannelTile(StrippableChannel channel, bool isPresent) {
@@ -1861,6 +1859,7 @@ class _ExportTab extends StatelessWidget {
   const _ExportTab({
     required this.exportFormat,
     required this.hasDistanceOverride,
+    this.hasInvalidCalories = false,
     required this.exportWarnings,
     required this.fileNameController,
     required this.isExporting,
@@ -1878,6 +1877,7 @@ class _ExportTab extends StatelessWidget {
 
   final ExportFormat exportFormat;
   final bool hasDistanceOverride;
+  final bool hasInvalidCalories;
   final List<ExportWarning> exportWarnings;
   final TextEditingController fileNameController;
   final bool isExporting;
@@ -1951,15 +1951,50 @@ class _ExportTab extends StatelessWidget {
             warning: warning,
           ),
         ],
+        if (hasInvalidCalories) ...[
+          const SizedBox(height: 12),
+          Card(
+            key: const Key('export-invalid-calories-warning'),
+            color: colors.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    size: 18,
+                    color: colors.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Fix or clear the invalid Calories value in Edit & Channels before exporting.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colors.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         FilledButton.icon(
-          onPressed: (isExporting || hasBlockingWarning) ? null : onSave,
+          onPressed:
+              (isExporting || hasBlockingWarning || hasInvalidCalories)
+                  ? null
+                  : onSave,
           icon: const Icon(Icons.save_alt),
           label: Text('Save $shortLabel'),
         ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
-          onPressed: (isExporting || hasBlockingWarning) ? null : onShare,
+          onPressed:
+              (isExporting || hasBlockingWarning || hasInvalidCalories)
+                  ? null
+                  : onShare,
           icon: const Icon(Icons.share),
           label: Text('Share $shortLabel'),
         ),
