@@ -5,12 +5,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.gabiuz.gpx_lab/incoming_files"
         private const val EVENT_CHANNEL = "com.gabiuz.gpx_lab/incoming_files_events"
@@ -19,10 +19,17 @@ class MainActivity : FlutterActivity() {
 
     private var initialBatch: Map<String, Any>? = null
     private var eventSink: EventChannel.EventSink? = null
+    private val healthConnectBridge by lazy { HealthConnectBridge(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        healthConnectBridge.registerActivityResultLauncher()
         initialBatch = extractBatchFromIntent(intent)
+    }
+
+    override fun onDestroy() {
+        healthConnectBridge.dispose()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -61,6 +68,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
         )
+
+        healthConnectBridge.attach(messenger)
     }
 
     private fun extractBatchFromIntent(intent: Intent?): Map<String, Any>? {

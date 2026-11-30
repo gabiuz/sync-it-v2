@@ -8,7 +8,11 @@ import 'package:gpx_lab/app/gpx_lab_brand_header.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _RecentSessionsFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _RecentSessionsFakePort
+    with NoOpHealthPortMixin
+    implements PlatformIoPort {
   _RecentSessionsFakePort({
     this.nextPickedFile,
     this.nextPickedMultiple = const [],

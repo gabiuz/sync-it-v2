@@ -166,6 +166,8 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSHealthShareUsageDescription</key>
+	<string>GPX Lab reads your on-device workouts, GPS routes, heart rate, cadence, distance, and calories from Apple Health locally with zero cloud sync.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

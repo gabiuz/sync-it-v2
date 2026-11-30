@@ -8,6 +8,7 @@ import '../port/device_platform_io_port.dart';
 import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
 import 'gpx_lab_theme.dart';
+import 'health_import_sheet.dart';
 import 'start_screen.dart';
 import 'workbench_screen.dart';
 
@@ -649,9 +650,88 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         _isLoading = false;
       });
     } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Failed to import Source File: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  static String _healthCacheFileName(Activity activity) {
+    final safeTitle = activity.title
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final stem = safeTitle.isEmpty ? 'health_workout' : safeTitle;
+    return '$stem.fit';
+  }
+
+  Future<void> _importFromHealth() async {
+    final selected = await showHealthImportSheet(
+      context,
+      platformIoPort: widget.platformIoPort,
+      unitSystem: widget.unitSystem,
+    );
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final payload =
+          await widget.platformIoPort.readHealthWorkoutPayload(selected);
+      if (!mounted) return;
+
+      final result = await CoreEngine.assembleHealthWorkoutInIsolate(payload);
+      if (!mounted) return;
+
+      // Serialize a lossless FIT snapshot so this Health import persists
+      // cleanly in Recent Sessions and reopens offline with all Channels intact.
+      final fitSnapshot = await CoreEngine.exportFitInIsolate(
+        result.activity,
+        const ActivityEdit(),
+      );
+      if (!mounted) return;
+
+      final fileName = _healthCacheFileName(result.activity);
+      final cachedFile = PickedSourceFile(
+        fileName: fileName,
+        bytes: fitSnapshot.bytes,
+      );
+
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.single,
+        files: [cachedFile],
+        result: result,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _parseResult = result;
+        _sourceFileName = fileName;
+        _initialEdit = null;
+        _activeSessionId = sessionId;
+        _blendSources = null;
+        _blendConfig = null;
+        _stitchSources = null;
+        _stitchParts = null;
+        _stitchConfig = null;
+        _isLoading = false;
+      });
+    } on ActivityParseException catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Failed to import Source File: $e';
+        _errorMessage = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Failed to import workout from Health: $e';
         _isLoading = false;
       });
     }
@@ -849,6 +929,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     if (result == null) {
       return StartScreen(
         onImportTap: _importSourceFile,
+        onHealthImportTap: _importFromHealth,
         onBlendTap: _importBlendSources,
         onStitchTap: _importStitchSources,
         recentSessions: _recentSessions,

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../core/health_workout.dart';
+
 /// A Source File selected by the user from the platform file picker.
 class PickedSourceFile {
   const PickedSourceFile({
@@ -82,4 +84,23 @@ abstract interface class PlatformIoPort {
 
   /// Deletes all cached Recent Session files and index from app-private storage.
   Future<void> clearAllRecentSessionFiles();
+
+  /// Checks whether on-device Health storage (Android Health Connect or
+  /// iOS Apple HealthKit) is available on this device.
+  Future<HealthPlatformAvailability> checkHealthAvailability();
+
+  /// Requests read-only permissions for workouts, routes, heart rate,
+  /// cadence/steps, distance, and calories from on-device Health storage.
+  Future<HealthPermissionStatus> requestHealthPermissions();
+
+  /// Lists recent on-device workouts recorded within the last [lookback].
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  });
+
+  /// Reads time-bounded route, heart rate, cadence/steps, distance, and
+  /// calorie telemetry for [workout] from on-device Health storage.
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  );
 }
