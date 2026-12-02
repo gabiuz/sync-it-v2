@@ -1,0 +1,1170 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+import '../core/core_engine.dart';
+import '../port/device_platform_io_port.dart';
+import '../port/platform_io_port.dart';
+import 'activity_formatters.dart';
+import 'gpx_lab_theme.dart';
+import 'health_import_sheet.dart';
+import 'start_screen.dart';
+import 'workbench_screen.dart';
+
+class GpxLabApp extends StatefulWidget {
+  const GpxLabApp({
+    super.key,
+    this.platformIoPort,
+  });
+
+  final PlatformIoPort? platformIoPort;
+
+  @override
+  State<GpxLabApp> createState() => _GpxLabAppState();
+}
+
+class _GpxLabAppState extends State<GpxLabApp> {
+  UnitSystem _unitSystem = UnitSystem.metric;
+  ThemeMode _themeMode = ThemeMode.system;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: GpxLabTheme.appName,
+      themeMode: _themeMode,
+      theme: GpxLabTheme.light(),
+      darkTheme: GpxLabTheme.dark(),
+      home: _GpxLabShell(
+        platformIoPort: widget.platformIoPort ?? const DevicePlatformIoPort(),
+        unitSystem: _unitSystem,
+        themeMode: _themeMode,
+        onUnitSystemChanged: (units) => setState(() => _unitSystem = units),
+        onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
+      ),
+    );
+  }
+}
+
+class _GpxLabShell extends StatefulWidget {
+  const _GpxLabShell({
+    required this.platformIoPort,
+    required this.unitSystem,
+    required this.themeMode,
+    required this.onUnitSystemChanged,
+    required this.onThemeModeChanged,
+  });
+
+  final PlatformIoPort platformIoPort;
+  final UnitSystem unitSystem;
+  final ThemeMode themeMode;
+  final ValueChanged<UnitSystem> onUnitSystemChanged;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  State<_GpxLabShell> createState() => _GpxLabShellState();
+}
+
+class _GpxLabShellState extends State<_GpxLabShell> {
+  ParseResult? _parseResult;
+  String? _sourceFileName;
+  ActivityEdit? _initialEdit;
+  String? _activeSessionId;
+  List<BlendSource>? _blendSources;
+  BlendConfiguration? _blendConfig;
+  List<StitchSource>? _stitchSources;
+  List<StitchedPartInfo>? _stitchParts;
+  StitchConfiguration? _stitchConfig;
+  List<RecentSession> _recentSessions = const [];
+  Future<void>? _initialLoadFuture;
+  Future<void> _persistQueue = Future<void>.value();
+  int _sessionSeq = 0;
+  bool _isLoading = false;
+  String? _errorMessage;
+  StreamSubscription<IncomingSourceBatch>? _incomingSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _incomingSub =
+        widget.platformIoPort.incomingSourceBatches.listen(_handleIncomingBatch);
+    _initialLoadFuture = _loadRecentSessions();
+    _initializeShell();
+  }
+
+  @override
+  void didUpdateWidget(covariant _GpxLabShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.platformIoPort != widget.platformIoPort) {
+      _incomingSub?.cancel();
+      _incomingSub = widget.platformIoPort.incomingSourceBatches
+          .listen(_handleIncomingBatch);
+      _initialLoadFuture = _loadRecentSessions();
+    }
+  }
+
+  @override
+  void dispose() {
+    _incomingSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initializeShell() async {
+    await _initialLoadFuture;
+    await _consumeInitialIncomingSources();
+  }
+
+  Future<void> _loadRecentSessions() async {
+    final raw = await widget.platformIoPort.readRecentSessionsIndex();
+    if (!mounted) return;
+    if (raw == null || raw.trim().isEmpty) {
+      setState(() => _recentSessions = const []);
+      return;
+    }
+    setState(() {
+      _recentSessions = CoreEngine.decodeRecentSessions(raw);
+    });
+  }
+
+  Future<void> _persistRecentSessions(
+    List<RecentSession> nextSessions, {
+    List<RecentSession> pruned = const [],
+  }) {
+    final encoded = CoreEngine.encodeRecentSessions(nextSessions);
+    final prunedIds = [for (final removed in pruned) removed.id];
+    _persistQueue = _persistQueue.then((_) async {
+      await widget.platformIoPort.writeRecentSessionsIndex(encoded);
+      for (final id in prunedIds) {
+        await widget.platformIoPort.deleteRecentSessionFiles(id);
+      }
+    });
+    return _persistQueue;
+  }
+
+  static String _sanitizeStoredFileName(int index, String fileName) {
+    final safe = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    return '${index}_${safe.isEmpty ? 'source.gpx' : safe}';
+  }
+
+  Future<String> _recordNewSession({
+    required RecentSessionMode mode,
+    required List<PickedSourceFile> files,
+    required ParseResult result,
+    BlendConfiguration? blendConfig,
+    StitchConfiguration? stitchConfig,
+  }) async {
+    await _initialLoadFuture;
+    final now = DateTime.now().toUtc();
+    final sessionId = 'session-${now.microsecondsSinceEpoch}-${_sessionSeq++}';
+    final refs = <RecentSessionSourceRef>[];
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      final storedName = _sanitizeStoredFileName(i, file.fileName);
+      await widget.platformIoPort.writeRecentSessionSourceFile(
+        sessionId: sessionId,
+        storedFileName: storedName,
+        bytes: file.bytes,
+      );
+      refs.add(
+        RecentSessionSourceRef(
+          fileName: file.fileName,
+          storedFileName: storedName,
+        ),
+      );
+    }
+
+    final distanceDiagnostics = CoreEngine.analyzeDistance(
+      result.activity,
+      isImperial: false,
+    );
+
+    final session = RecentSession(
+      id: sessionId,
+      mode: mode,
+      sources: List.unmodifiable(refs),
+      title: result.activity.title,
+      sportType: result.activity.sportType,
+      activityStartTime: result.summary.startTime,
+      distanceMeters: distanceDiagnostics.effectiveDistanceMeters,
+      duration: result.summary.duration,
+      createdAt: now,
+      updatedAt: now,
+      status: RecentSessionStatus.imported,
+      blendConfig: blendConfig,
+      stitchConfig: stitchConfig,
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, session);
+    if (mounted) {
+      setState(() {
+        _recentSessions = upsertResult.sessions;
+      });
+    } else {
+      _recentSessions = upsertResult.sessions;
+    }
+    await _persistRecentSessions(
+      upsertResult.sessions,
+      pruned: upsertResult.pruned,
+    );
+    return sessionId;
+  }
+
+  void _updateActiveSession(
+    WorkbenchSessionSnapshot snapshot, {
+    required RecentSessionStatus status,
+    ExportFormat? lastExportFormat,
+    bool clearLastExportFormat = false,
+  }) {
+    final sessionId = _activeSessionId;
+    if (sessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    final updated = _recentSessions[idx].copyWith(
+      title: snapshot.title,
+      sportType: snapshot.sportType,
+      distanceMeters: snapshot.distanceMeters,
+      duration: snapshot.duration,
+      edit: snapshot.edit,
+      blendConfig: snapshot.blendConfig,
+      stitchConfig: snapshot.stitchConfig,
+      status: status,
+      lastExportFormat: lastExportFormat,
+      clearLastExportFormat: clearLastExportFormat,
+      updatedAt: DateTime.now().toUtc(),
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    setState(() {
+      _recentSessions = upsertResult.sessions;
+    });
+    unawaited(
+      _persistRecentSessions(
+        upsertResult.sessions,
+        pruned: upsertResult.pruned,
+      ),
+    );
+  }
+
+  void _handleSessionEdited(WorkbenchSessionSnapshot snapshot) {
+    _updateActiveSession(
+      snapshot,
+      status: RecentSessionStatus.edited,
+      clearLastExportFormat: true,
+    );
+  }
+
+  Future<void> _handleActivityEnriched(
+    Activity enrichedActivity,
+    WorkbenchSessionSnapshot snapshot,
+  ) async {
+    final sessionId = _activeSessionId;
+    if (sessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    final existing = _recentSessions[idx];
+    if (existing.mode != RecentSessionMode.single) {
+      _updateActiveSession(
+        snapshot,
+        status: RecentSessionStatus.edited,
+        clearLastExportFormat: true,
+      );
+      return;
+    }
+
+    // Cache a lossless FIT snapshot of the enriched Activity so reopening this
+    // Recent Session offline restores Heart Rate, Cadence, Calories, GPS, and
+    // recorded distance intact.
+    final fitSnapshot = enrichedActivity.trackpoints.length <= 2000
+        ? CoreEngine.exportFit(enrichedActivity, const ActivityEdit())
+        : await CoreEngine.exportFitInIsolate(
+            enrichedActivity,
+            const ActivityEdit(),
+          );
+    if (!mounted) return;
+
+    final displayFileName = existing.sources.isNotEmpty
+        ? existing.sources.first.fileName
+        : _healthCacheFileName(enrichedActivity);
+    const storedFileName = '0_enriched_health.fit';
+    await widget.platformIoPort.writeRecentSessionSourceFile(
+      sessionId: sessionId,
+      storedFileName: storedFileName,
+      bytes: fitSnapshot.bytes,
+    );
+    if (!mounted) return;
+
+    // Preserve full untruncated title & original description in RecentSession.edit
+    // because FIT truncates titles to 32 bytes and omits descriptions.
+    final preservedEdit = ActivityEdit(
+      title: snapshot.edit.title ?? enrichedActivity.title,
+      description: snapshot.edit.description ?? enrichedActivity.description,
+      sportType: snapshot.edit.sportType,
+      distanceOverrideMeters: snapshot.edit.distanceOverrideMeters,
+      caloriesOverride: snapshot.edit.caloriesOverride,
+      clearCalories: snapshot.edit.clearCalories,
+      deviceInfoOverride: snapshot.edit.deviceInfoOverride,
+      clearDeviceInfo: snapshot.edit.clearDeviceInfo,
+      strippedChannels: snapshot.edit.strippedChannels,
+    );
+
+    final updated = RecentSession(
+      id: existing.id,
+      mode: RecentSessionMode.single,
+      sources: List.unmodifiable([
+        RecentSessionSourceRef(
+          fileName: displayFileName,
+          storedFileName: storedFileName,
+        ),
+      ]),
+      title: snapshot.title,
+      sportType: snapshot.sportType,
+      activityStartTime: existing.activityStartTime,
+      distanceMeters: snapshot.distanceMeters,
+      duration: snapshot.duration,
+      createdAt: existing.createdAt,
+      updatedAt: DateTime.now().toUtc(),
+      status: RecentSessionStatus.edited,
+      edit: preservedEdit,
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    setState(() {
+      _recentSessions = upsertResult.sessions;
+    });
+    await _persistRecentSessions(
+      upsertResult.sessions,
+      pruned: upsertResult.pruned,
+    );
+  }
+
+  void _handleSessionExported(
+    WorkbenchSessionSnapshot snapshot,
+    ExportFormat format,
+  ) {
+    _updateActiveSession(
+      snapshot,
+      status: RecentSessionStatus.exported,
+      lastExportFormat: format,
+    );
+  }
+
+  Future<void> _openRecentSession(RecentSession session) async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final pickedFiles = <PickedSourceFile>[];
+      for (final ref in session.sources) {
+        final bytes = await widget.platformIoPort.readRecentSessionSourceFile(
+          sessionId: session.id,
+          storedFileName: ref.storedFileName,
+        );
+        if (bytes == null) {
+          throw ActivityParseException(
+            'Cached Source File "${ref.fileName}" is missing from local storage.',
+          );
+        }
+        pickedFiles.add(
+          PickedSourceFile(fileName: ref.fileName, bytes: bytes),
+        );
+      }
+
+      final parsedList = await Future.wait(
+        pickedFiles.map(_parsePickedFile),
+      );
+      if (!mounted) return;
+
+      final touched = session.copyWith(updatedAt: DateTime.now().toUtc());
+      final upsertResult =
+          CoreEngine.upsertRecentSession(_recentSessions, touched);
+
+      if (session.mode == RecentSessionMode.blended && pickedFiles.length >= 2) {
+        final sources = <BlendSource>[
+          for (var i = 0; i < pickedFiles.length; i++)
+            BlendSource(
+              id: 'source-$i',
+              fileName: pickedFiles[i].fileName,
+              activity: parsedList[i].activity,
+              diagnostics: parsedList[i].diagnostics,
+            ),
+        ];
+        final config = session.blendConfig ??
+            CoreEngine.defaultBlendConfiguration(sources);
+        final blended =
+            await CoreEngine.blendActivitiesInIsolate(sources, config);
+        if (!mounted) return;
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = blended;
+          _sourceFileName = '${sources.length} Blended Files';
+          _blendSources = sources;
+          _blendConfig = config;
+          _stitchSources = null;
+          _stitchParts = null;
+          _stitchConfig = null;
+          _isLoading = false;
+        });
+      } else if (session.mode == RecentSessionMode.stitched &&
+          pickedFiles.length >= 2) {
+        final sources = <StitchSource>[
+          for (var i = 0; i < pickedFiles.length; i++)
+            StitchSource(
+              id: 'part-$i',
+              fileName: pickedFiles[i].fileName,
+              activity: parsedList[i].activity,
+              diagnostics: parsedList[i].diagnostics,
+            ),
+        ];
+        final config = session.stitchConfig ?? const StitchConfiguration();
+        final stitched =
+            await CoreEngine.stitchActivitiesInIsolate(sources, config);
+        if (!mounted) return;
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = stitched.asParseResult;
+          _sourceFileName = '${stitched.parts.length} Stitched Parts';
+          _blendSources = null;
+          _blendConfig = null;
+          _stitchSources = sources;
+          _stitchParts = stitched.parts;
+          _stitchConfig = config;
+          _isLoading = false;
+        });
+      } else {
+        setState(() {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+          _initialEdit = session.edit;
+          _parseResult = parsedList.first;
+          _sourceFileName = pickedFiles.first.fileName;
+          _blendSources = null;
+          _blendConfig = null;
+          _stitchSources = null;
+          _stitchParts = null;
+          _stitchConfig = null;
+          _isLoading = false;
+        });
+      }
+
+      await _persistRecentSessions(
+        upsertResult.sessions,
+        pruned: upsertResult.pruned,
+      );
+    } on ActivityParseException catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError('Failed to reopen Recent Session: $e');
+    }
+  }
+
+  Future<void> _deleteRecentSession(RecentSession session) async {
+    await _initialLoadFuture;
+    final remaining =
+        CoreEngine.removeRecentSession(_recentSessions, session.id);
+    setState(() {
+      _recentSessions = remaining;
+      if (_activeSessionId == session.id) {
+        _activeSessionId = null;
+      }
+    });
+    await _persistRecentSessions(remaining, pruned: [session]);
+  }
+
+  Future<void> _clearHistory() async {
+    await _initialLoadFuture;
+    setState(() {
+      _recentSessions = const [];
+      _activeSessionId = null;
+    });
+    await widget.platformIoPort.clearAllRecentSessionFiles();
+  }
+
+  Future<void> _consumeInitialIncomingSources() async {
+    final batch = await widget.platformIoPort.consumeInitialIncomingSources();
+    if (!mounted || batch == null || batch.isEmpty) return;
+    await _handleIncomingBatch(batch);
+  }
+
+  void _resetToStartWithError(String message) {
+    setState(() {
+      _parseResult = null;
+      _sourceFileName = null;
+      _initialEdit = null;
+      _activeSessionId = null;
+      _blendSources = null;
+      _blendConfig = null;
+      _stitchSources = null;
+      _stitchParts = null;
+      _stitchConfig = null;
+      _isLoading = false;
+      _errorMessage = message;
+    });
+  }
+
+  static void _validateIncomingFile(PickedSourceFile picked) {
+    final lower = picked.fileName.toLowerCase();
+    final dotIndex = lower.lastIndexOf('.');
+    if (dotIndex != -1) {
+      final ext = lower.substring(dotIndex);
+      if (ext != '.gpx' && ext != '.tcx' && ext != '.fit' && ext != '.kml') {
+        throw ActivityParseException(
+          'Unsupported file type "${picked.fileName}". '
+          'GPX Lab only supports .gpx, .tcx, .fit, and .kml files.',
+        );
+      }
+    }
+  }
+
+  Future<void> _handleIncomingBatch(IncomingSourceBatch batch) async {
+    if (!mounted || batch.isEmpty) return;
+    if (batch.errors.isNotEmpty) {
+      _resetToStartWithError(batch.errors.first);
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      for (final file in batch.files) {
+        _validateIncomingFile(file);
+      }
+
+      if (batch.files.length == 1) {
+        final picked = batch.files.single;
+        final result = await _parsePickedFile(picked);
+        if (!mounted) return;
+        final sessionId = await _recordNewSession(
+          mode: RecentSessionMode.single,
+          files: [picked],
+          result: result,
+        );
+        if (!mounted) return;
+        setState(() {
+          _parseResult = result;
+          _sourceFileName = picked.fileName;
+          _initialEdit = null;
+          _activeSessionId = sessionId;
+          _blendSources = null;
+          _blendConfig = null;
+          _stitchSources = null;
+          _stitchParts = null;
+          _stitchConfig = null;
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final parsedList = await Future.wait(
+        batch.files.map(_parsePickedFile),
+      );
+      if (!mounted) return;
+      final entries = [
+        for (var i = 0; i < batch.files.length; i++)
+          (file: batch.files[i], parsed: parsedList[i]),
+      ];
+      setState(() => _isLoading = false);
+
+      final suggestion = CoreEngine.suggestMultiFileMode(
+        entries.map((e) => e.parsed.activity).toList(),
+      );
+      final chosen = await _showMultiFileModeDialog(
+        entries.map((e) => e.file.fileName).toList(),
+        suggestion,
+      );
+      if (!mounted || chosen == null) return;
+
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+
+      if (chosen == MultiFileCombinationMode.channelBlending) {
+        await _applyBlendEntries(entries);
+      } else {
+        await _applyStitchEntries(entries);
+      }
+    } on ActivityParseException catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      _resetToStartWithError('Failed to open shared Source File: $e');
+    }
+  }
+
+  Future<MultiFileCombinationMode?> _showMultiFileModeDialog(
+    List<String> fileNames,
+    MultiFileModeSuggestion suggestion,
+  ) {
+    final recommendBlend =
+        suggestion.recommendedMode == MultiFileCombinationMode.channelBlending;
+    return showDialog<MultiFileCombinationMode>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final colors = theme.colorScheme;
+        return AlertDialog(
+          key: const Key('multi-file-mode-dialog'),
+          title: Text('${fileNames.length} Source Files Received'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                recommendBlend
+                    ? 'Timestamps overlap — Channel Blending is recommended to align sensors onto a Base Timeline.'
+                    : 'Timestamps are sequential — Sequential Stitching is recommended to join parts into one Activity.',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 16),
+              _ModeChoiceCard(
+                buttonKey: const Key('choose-blend-mode-button'),
+                title: 'Channel Blending',
+                subtitle: 'Combine overlapping sensors from the same workout.',
+                icon: Icons.layers_outlined,
+                isRecommended: recommendBlend,
+                recommendationKey: recommendBlend
+                    ? const Key('recommended-mode-channelBlending')
+                    : null,
+                colors: colors,
+                onTap: () => Navigator.of(dialogContext)
+                    .pop(MultiFileCombinationMode.channelBlending),
+              ),
+              const SizedBox(height: 10),
+              _ModeChoiceCard(
+                buttonKey: const Key('choose-stitch-mode-button'),
+                title: 'Sequential Stitching',
+                subtitle: 'Concatenate back-to-back parts chronologically.',
+                icon: Icons.timeline,
+                isRecommended: !recommendBlend,
+                recommendationKey: !recommendBlend
+                    ? const Key('recommended-mode-sequentialStitching')
+                    : null,
+                colors: colors,
+                onTap: () => Navigator.of(dialogContext)
+                    .pop(MultiFileCombinationMode.sequentialStitching),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<ParseResult> _parsePickedFile(PickedSourceFile picked) {
+    if (_isFitSource(picked)) {
+      return CoreEngine.parseFitInIsolate(
+        picked.bytes,
+        fileName: picked.fileName,
+      );
+    }
+    if (_isTcxSource(picked)) {
+      return CoreEngine.parseTcxInIsolate(
+        picked.bytes,
+        fileName: picked.fileName,
+      );
+    }
+    if (_isKmlSource(picked)) {
+      return CoreEngine.parseKmlInIsolate(
+        picked.bytes,
+        fileName: picked.fileName,
+      );
+    }
+    return CoreEngine.parseGpxInIsolate(
+      picked.bytes,
+      fileName: picked.fileName,
+    );
+  }
+
+  Future<void> _importSourceFile() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final picked = await widget.platformIoPort.pickSourceFile();
+      if (picked == null) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
+
+      final result = await _parsePickedFile(picked);
+      if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.single,
+        files: [picked],
+        result: result,
+      );
+      if (!mounted) return;
+      setState(() {
+        _parseResult = result;
+        _sourceFileName = picked.fileName;
+        _initialEdit = null;
+        _activeSessionId = sessionId;
+        _blendSources = null;
+        _blendConfig = null;
+        _stitchSources = null;
+        _stitchParts = null;
+        _stitchConfig = null;
+        _isLoading = false;
+      });
+    } on ActivityParseException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Failed to import Source File: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  static String _healthCacheFileName(Activity activity) {
+    final safeTitle = activity.title
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final stem = safeTitle.isEmpty ? 'health_workout' : safeTitle;
+    return '$stem.fit';
+  }
+
+  Future<void> _importFromHealth() async {
+    final selected = await showHealthImportSheet(
+      context,
+      platformIoPort: widget.platformIoPort,
+      unitSystem: widget.unitSystem,
+    );
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final payload =
+          await widget.platformIoPort.readHealthWorkoutPayload(selected);
+      if (!mounted) return;
+
+      final result = await CoreEngine.assembleHealthWorkoutInIsolate(payload);
+      if (!mounted) return;
+
+      // Serialize a lossless FIT snapshot so this Health import persists
+      // cleanly in Recent Sessions and reopens offline with all Channels intact.
+      final fitSnapshot = await CoreEngine.exportFitInIsolate(
+        result.activity,
+        const ActivityEdit(),
+      );
+      if (!mounted) return;
+
+      final fileName = _healthCacheFileName(result.activity);
+      final cachedFile = PickedSourceFile(
+        fileName: fileName,
+        bytes: fitSnapshot.bytes,
+      );
+
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.single,
+        files: [cachedFile],
+        result: result,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _parseResult = result;
+        _sourceFileName = fileName;
+        _initialEdit = null;
+        _activeSessionId = sessionId;
+        _blendSources = null;
+        _blendConfig = null;
+        _stitchSources = null;
+        _stitchParts = null;
+        _stitchConfig = null;
+        _isLoading = false;
+      });
+    } on ActivityParseException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Failed to import workout from Health: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<List<({PickedSourceFile file, ParseResult parsed})>?>
+      _pickAndParseMultipleSources({
+    required String minCountError,
+    required String failureAction,
+  }) async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final pickedList = await widget.platformIoPort.pickMultipleSourceFiles();
+      if (pickedList.isEmpty) {
+        if (mounted) setState(() => _isLoading = false);
+        return null;
+      }
+      if (pickedList.length < 2) {
+        if (!mounted) return null;
+        setState(() {
+          _errorMessage = minCountError;
+          _isLoading = false;
+        });
+        return null;
+      }
+
+      final parsedList = await Future.wait(
+        pickedList.map(_parsePickedFile),
+      );
+      return [
+        for (var i = 0; i < pickedList.length; i++)
+          (file: pickedList[i], parsed: parsedList[i]),
+      ];
+    } on ActivityParseException catch (e) {
+      if (!mounted) return null;
+      setState(() {
+        _errorMessage = e.message;
+        _isLoading = false;
+      });
+      return null;
+    } catch (e) {
+      if (!mounted) return null;
+      setState(() {
+        _errorMessage = 'Failed to $failureAction Source Files: $e';
+        _isLoading = false;
+      });
+      return null;
+    }
+  }
+
+  Future<void> _importBlendSources() async {
+    final entries = await _pickAndParseMultipleSources(
+      minCountError: 'Select 2 or more Source Files to blend channels.',
+      failureAction: 'blend',
+    );
+    if (entries == null || !mounted) return;
+    await _applyBlendEntries(entries);
+  }
+
+  Future<void> _applyBlendEntries(
+    List<({PickedSourceFile file, ParseResult parsed})> entries,
+  ) async {
+    try {
+      final sources = <BlendSource>[
+        for (var i = 0; i < entries.length; i++)
+          BlendSource(
+            id: 'source-$i',
+            fileName: entries[i].file.fileName,
+            activity: entries[i].parsed.activity,
+            diagnostics: entries[i].parsed.diagnostics,
+          ),
+      ];
+      final config = CoreEngine.defaultBlendConfiguration(sources);
+      final blended = await CoreEngine.blendActivitiesInIsolate(sources, config);
+      if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.blended,
+        files: entries.map((e) => e.file).toList(),
+        result: blended,
+        blendConfig: config,
+      );
+      if (!mounted) return;
+      setState(() {
+        _parseResult = blended;
+        _sourceFileName = '${sources.length} Blended Files';
+        _initialEdit = null;
+        _activeSessionId = sessionId;
+        _blendSources = sources;
+        _blendConfig = config;
+        _stitchSources = null;
+        _stitchParts = null;
+        _stitchConfig = null;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Failed to blend Source Files: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _importStitchSources() async {
+    final entries = await _pickAndParseMultipleSources(
+      minCountError: 'Select 2 or more Source Files to stitch parts.',
+      failureAction: 'stitch',
+    );
+    if (entries == null || !mounted) return;
+    await _applyStitchEntries(entries);
+  }
+
+  Future<void> _applyStitchEntries(
+    List<({PickedSourceFile file, ParseResult parsed})> entries,
+  ) async {
+    try {
+      final sources = <StitchSource>[
+        for (var i = 0; i < entries.length; i++)
+          StitchSource(
+            id: 'part-$i',
+            fileName: entries[i].file.fileName,
+            activity: entries[i].parsed.activity,
+            diagnostics: entries[i].parsed.diagnostics,
+          ),
+      ];
+      const config = StitchConfiguration();
+      final stitched = await CoreEngine.stitchActivitiesInIsolate(
+        sources,
+        config,
+      );
+      if (!mounted) return;
+      final sessionId = await _recordNewSession(
+        mode: RecentSessionMode.stitched,
+        files: entries.map((e) => e.file).toList(),
+        result: stitched.asParseResult,
+        stitchConfig: config,
+      );
+      if (!mounted) return;
+      setState(() {
+        _parseResult = stitched.asParseResult;
+        _sourceFileName = '${stitched.parts.length} Stitched Parts';
+        _initialEdit = null;
+        _activeSessionId = sessionId;
+        _blendSources = null;
+        _blendConfig = null;
+        _stitchSources = sources;
+        _stitchParts = stitched.parts;
+        _stitchConfig = config;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Failed to stitch Source Files: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  static bool _isFitSource(PickedSourceFile file) {
+    if (file.fileName.toLowerCase().endsWith('.fit')) return true;
+    final bytes = file.bytes;
+    return bytes.length >= 12 &&
+        bytes[8] == 0x2E &&
+        bytes[9] == 0x46 &&
+        bytes[10] == 0x49 &&
+        bytes[11] == 0x54;
+  }
+
+  static bool _isTcxSource(PickedSourceFile file) {
+    if (file.fileName.toLowerCase().endsWith('.tcx')) return true;
+    final bytes = file.bytes;
+    final prefixLen = bytes.length < 512 ? bytes.length : 512;
+    final head = utf8.decode(bytes.sublist(0, prefixLen), allowMalformed: true);
+    return head.contains('<TrainingCenterDatabase');
+  }
+
+  static bool _isKmlSource(PickedSourceFile file) {
+    if (file.fileName.toLowerCase().endsWith('.kml')) return true;
+    final bytes = file.bytes;
+    final prefixLen = bytes.length < 1024 ? bytes.length : 1024;
+    final head = utf8.decode(bytes.sublist(0, prefixLen), allowMalformed: true);
+    return RegExp(
+      r'<kml[\s>]|http://www\.opengis\.net/kml/|http://earth\.google\.com/kml/',
+    ).hasMatch(head);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = _parseResult;
+    if (result == null) {
+      return StartScreen(
+        onImportTap: _importSourceFile,
+        onHealthImportTap: _importFromHealth,
+        onBlendTap: _importBlendSources,
+        onStitchTap: _importStitchSources,
+        recentSessions: _recentSessions,
+        onOpenSession: _openRecentSession,
+        onDeleteSession: _deleteRecentSession,
+        onClearHistory: _clearHistory,
+        unitSystem: widget.unitSystem,
+        themeMode: widget.themeMode,
+        onUnitSystemChanged: widget.onUnitSystemChanged,
+        onThemeModeChanged: widget.onThemeModeChanged,
+        isLoading: _isLoading,
+        errorMessage: _errorMessage,
+      );
+    }
+
+    return WorkbenchScreen(
+      key: ValueKey(result),
+      initialResult: result,
+      sourceFileName: _sourceFileName ?? 'activity.gpx',
+      initialEdit: _initialEdit,
+      onSessionEdited: _handleSessionEdited,
+      onActivityEnriched: _handleActivityEnriched,
+      onSessionExported: _handleSessionExported,
+      blendSources: _blendSources,
+      initialBlendConfig: _blendConfig,
+      stitchSources: _stitchSources,
+      initialStitchParts: _stitchParts,
+      initialStitchConfig: _stitchConfig,
+      platformIoPort: widget.platformIoPort,
+      unitSystem: widget.unitSystem,
+      themeMode: widget.themeMode,
+      onUnitSystemChanged: widget.onUnitSystemChanged,
+      onThemeModeChanged: widget.onThemeModeChanged,
+      onClose: () => setState(() {
+        _parseResult = null;
+        _sourceFileName = null;
+        _initialEdit = null;
+        _activeSessionId = null;
+        _blendSources = null;
+        _blendConfig = null;
+        _stitchSources = null;
+        _stitchParts = null;
+        _stitchConfig = null;
+        _errorMessage = null;
+      }),
+    );
+  }
+}
+
+class _ModeChoiceCard extends StatelessWidget {
+  const _ModeChoiceCard({
+    required this.buttonKey,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.isRecommended,
+    required this.recommendationKey,
+    required this.colors,
+    required this.onTap,
+  });
+
+  final Key buttonKey;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool isRecommended;
+  final Key? recommendationKey;
+  final ColorScheme colors;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      color: isRecommended ? colors.primaryContainer : colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: isRecommended ? colors.primary : colors.outlineVariant,
+          width: isRecommended ? 1.5 : 1,
+        ),
+      ),
+      child: InkWell(
+        key: buttonKey,
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                color: isRecommended
+                    ? colors.onPrimaryContainer
+                    : colors.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (isRecommended) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            key: recommendationKey,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.primary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Recommended',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.onPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isRecommended
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

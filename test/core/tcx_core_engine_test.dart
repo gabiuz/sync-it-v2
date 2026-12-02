@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/core/core_engine.dart';
+import 'package:gpx_lab/core/core_engine.dart';
 
 Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));
 
@@ -356,7 +356,7 @@ void main() {
 
     test('GPX -> TCX conversion synthesizes monotonic cumulative distance from 2D Haversine', () async {
       const sampleGpx = '''<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="Sync-It Test"
+<gpx version="1.1" creator="GPX Lab Test"
   xmlns="http://www.topografix.com/GPX/1/1"
   xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
   <trk>
@@ -459,5 +459,305 @@ void main() {
       expect(gpxReparsed.activity.trackpoints[1].cadenceRpm, 92);
       expect(gpxReparsed.summary.duration, const Duration(seconds: 30));
     });
+
+    test('recovers Huawei Health TCX root creator, Outdoor run sport, Lap-level DistanceMeters without trackpoint distance, and preserves on FIT/TCX export', () {
+      const huaweiTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase
+  creator="Health"
+  xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Activities>
+    <Activity Sport="Outdoor run">
+      <Id>2026-11-20T06:00:00Z</Id>
+      <Lap StartTime="2026-11-20T06:00:00Z">
+        <TotalTimeSeconds>2520.0</TotalTimeSeconds>
+        <DistanceMeters>7150.0</DistanceMeters>
+        <Calories>480</Calories>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:00:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.600000</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>12.0</AltitudeMeters>
+            <HeartRateBpm><Value>142</Value></HeartRateBpm>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:14:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.621289</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>16.0</AltitudeMeters>
+            <HeartRateBpm><Value>154</Value></HeartRateBpm>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:28:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.642577</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>14.0</AltitudeMeters>
+            <HeartRateBpm><Value>160</Value></HeartRateBpm>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:42:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.663866</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>18.0</AltitudeMeters>
+            <HeartRateBpm><Value>165</Value></HeartRateBpm>
+          </Trackpoint>
+        </Track>
+      </Lap>
+      <Notes>Outdoor run</Notes>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+      final parsed = CoreEngine.parseTcx(
+        _utf8(huaweiTcx),
+        fileName: 'huawei_outdoor_run.tcx',
+      );
+
+      expect(parsed.diagnostics, isEmpty);
+      expect(parsed.activity.deviceInfo, 'Health');
+      expect(parsed.activity.sportType, SportType.running);
+      expect(parsed.activity.availableChannels, contains(Channel.distance));
+
+      final pts = parsed.activity.trackpoints;
+      expect(pts, hasLength(4));
+      expect(pts[0].cumulativeDistanceMeters, closeTo(0.0, 0.01));
+      expect(pts[1].cumulativeDistanceMeters, closeTo(7150.0 / 3.0, 0.5));
+      expect(pts[2].cumulativeDistanceMeters, closeTo(7150.0 * 2.0 / 3.0, 0.5));
+      expect(pts[3].cumulativeDistanceMeters, closeTo(7150.0, 0.01));
+
+      expect(parsed.activity.laps.single.distanceMeters, closeTo(7150.0, 0.01));
+      expect(parsed.summary.gpsDistanceMeters, closeTo(7150.0, 0.01));
+      expect(parsed.summary.avgPaceSecondsPerKm, closeTo(2520.0 / 7.15, 0.05));
+
+      final diag = CoreEngine.analyzeDistance(
+        parsed.activity,
+        isImperial: false,
+      );
+      expect(diag.recordedDistanceMeters, closeTo(7150.0, 0.01));
+      expect(diag.gpsDistanceMeters, closeTo(7101.58, 0.5));
+      expect(diag.effectiveDistanceMeters, closeTo(7150.0, 0.01));
+      expect(
+        diag.stravaTaxMeters,
+        closeTo(7150.0 - diag.gpsDistanceMeters, 0.01),
+      );
+
+      // FIT export preserves recovered total distance and creator without manual override
+      final fitExport = CoreEngine.exportFit(
+        parsed.activity,
+        const ActivityEdit(),
+      );
+      final fitReparsed = CoreEngine.parseFit(fitExport.bytes);
+      expect(fitReparsed.activity.deviceInfo, 'Health');
+      expect(
+        fitReparsed.activity.trackpoints.last.cumulativeDistanceMeters,
+        closeTo(7150.0, 0.05),
+      );
+      expect(
+        fitReparsed.activity.laps.single.distanceMeters,
+        closeTo(7150.0, 0.05),
+      );
+      expect(fitReparsed.summary.gpsDistanceMeters, closeTo(7150.0, 0.05));
+
+      // TCX export preserves recovered total distance and creator without manual override
+      final tcxExport = CoreEngine.exportTcx(
+        parsed.activity,
+        const ActivityEdit(),
+      );
+      final tcxReparsed = CoreEngine.parseTcx(tcxExport.bytes);
+      expect(tcxReparsed.activity.deviceInfo, 'Health');
+      expect(
+        tcxReparsed.activity.trackpoints.last.cumulativeDistanceMeters,
+        closeTo(7150.0, 0.05),
+      );
+      expect(
+        tcxReparsed.activity.laps.single.distanceMeters,
+        closeTo(7150.0, 0.05),
+      );
+      expect(tcxReparsed.summary.gpsDistanceMeters, closeTo(7150.0, 0.05));
+    });
+
+    test('multi-Lap TCX without trackpoint distance distributes per-Lap and prefers Activity Creator over root creator', () {
+      const multiLapTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase
+  creator="Health"
+  xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T06:00:00Z</Id>
+      <Lap StartTime="2026-11-20T06:00:00Z">
+        <TotalTimeSeconds>300.0</TotalTimeSeconds>
+        <DistanceMeters>1020.0</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:00:00Z</Time>
+            <Position><LatitudeDegrees>14.600000</LatitudeDegrees><LongitudeDegrees>120.984000</LongitudeDegrees></Position>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:05:00Z</Time>
+            <Position><LatitudeDegrees>14.609000</LatitudeDegrees><LongitudeDegrees>120.984000</LongitudeDegrees></Position>
+          </Trackpoint>
+        </Track>
+      </Lap>
+      <Lap StartTime="2026-11-20T06:05:00Z">
+        <TotalTimeSeconds>300.0</TotalTimeSeconds>
+        <DistanceMeters>1030.0</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:10:00Z</Time>
+            <Position><LatitudeDegrees>14.618000</LatitudeDegrees><LongitudeDegrees>120.984000</LongitudeDegrees></Position>
+          </Trackpoint>
+        </Track>
+      </Lap>
+      <Notes>Two Lap Run</Notes>
+      <Creator xsi:type="Device_t">
+        <Name>HUAWEI WATCH GT 4</Name>
+      </Creator>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+      final parsed = CoreEngine.parseTcx(_utf8(multiLapTcx));
+      expect(parsed.diagnostics, isEmpty);
+      expect(parsed.activity.deviceInfo, 'HUAWEI WATCH GT 4');
+      expect(parsed.activity.trackpoints[0].cumulativeDistanceMeters, closeTo(0.0, 0.01));
+      expect(parsed.activity.trackpoints[1].cumulativeDistanceMeters, closeTo(1020.0, 0.01));
+      expect(parsed.activity.trackpoints[2].cumulativeDistanceMeters, closeTo(2050.0, 0.01));
+      expect(parsed.activity.laps[0].distanceMeters, closeTo(1020.0, 0.01));
+      expect(parsed.activity.laps[1].distanceMeters, closeTo(1030.0, 0.01));
+      expect(parsed.summary.gpsDistanceMeters, closeTo(2050.0, 0.01));
+    });
+
+    test('prefers TrainingCenterDatabase Author Name over root creator when Activity Creator is absent', () {
+      const authorTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase
+  creator="Health"
+  xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T06:00:00Z</Id>
+      <Lap StartTime="2026-11-20T06:00:00Z">
+        <TotalTimeSeconds>60.0</TotalTimeSeconds>
+        <DistanceMeters>200.0</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:00:00Z</Time>
+            <Position><LatitudeDegrees>14.600000</LatitudeDegrees><LongitudeDegrees>120.984000</LongitudeDegrees></Position>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:01:00Z</Time>
+            <Position><LatitudeDegrees>14.601800</LatitudeDegrees><LongitudeDegrees>120.984000</LongitudeDegrees></Position>
+          </Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+  <Author xsi:type="Application_t">
+    <Name>Huawei Health App</Name>
+  </Author>
+</TrainingCenterDatabase>''';
+
+      final parsed = CoreEngine.parseTcx(_utf8(authorTcx));
+      expect(parsed.activity.deviceInfo, 'Huawei Health App');
+      expect(parsed.summary.gpsDistanceMeters, closeTo(200.0, 0.01));
+    });
+
+    test(
+      'parses decimal calories/cadence/runCadence/watts, case-insensitive XML tags, and Author fallback without fabricating missing channels',
+      () {
+        const hardenedTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<trainingcenterdatabase
+  xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+  <activities>
+    <activity Sport="Running">
+      <id>2026-11-20T06:00:00Z</id>
+      <lap StartTime="2026-11-20T06:00:00Z">
+        <totaltimeseconds>60.0</totaltimeseconds>
+        <distancemeters>250.0</distancemeters>
+        <calories>312.6</calories>
+        <track>
+          <trackpoint>
+            <time>2026-11-20T06:00:00Z</time>
+            <position>
+              <latitudedegrees>14.600000</latitudedegrees>
+              <longitudedegrees>120.984000</longitudedegrees>
+            </position>
+            <altitudemeters>10.0</altitudemeters>
+            <distancemeters>0.0</distancemeters>
+            <heartratebpm><value>148.0</value></heartratebpm>
+            <cadence>86.4</cadence>
+            <extensions>
+              <ns3:tpx>
+                <ns3:watts>245.7</ns3:watts>
+              </ns3:tpx>
+            </extensions>
+          </trackpoint>
+          <trackpoint>
+            <time>2026-11-20T06:01:00Z</time>
+            <position>
+              <latitudedegrees>14.602200</latitudedegrees>
+              <longitudedegrees>120.984000</longitudedegrees>
+            </position>
+            <altitudemeters>12.0</altitudemeters>
+            <distancemeters>250.0</distancemeters>
+            <extensions>
+              <ns3:tpx>
+                <ns3:runcadence>91.5</ns3:runcadence>
+              </ns3:tpx>
+            </extensions>
+          </trackpoint>
+        </track>
+      </lap>
+    </activity>
+  </activities>
+  <author>
+    <name>Coros Pace 3</name>
+  </author>
+</trainingcenterdatabase>''';
+
+        final parsed = CoreEngine.parseTcx(_utf8(hardenedTcx));
+        expect(parsed.activity.deviceInfo, 'Coros Pace 3');
+        expect(parsed.activity.calories, 313);
+        expect(parsed.activity.laps.single.calories, 313);
+
+        final p0 = parsed.activity.trackpoints[0];
+        expect(p0.heartRateBpm, 148);
+        expect(p0.cadenceRpm, 86);
+        expect(p0.powerWatts, 246);
+        expect(p0.temperatureCelsius, isNull);
+
+        // Second point has only runCadence; HR, power, and temperature must NOT be fabricated
+        final p1 = parsed.activity.trackpoints[1];
+        expect(p1.cadenceRpm, 92);
+        expect(p1.heartRateBpm, isNull);
+        expect(p1.powerWatts, isNull);
+        expect(p1.temperatureCelsius, isNull);
+
+        // Round-trip TCX export preserves Author fallback, rounded calories, and sensor channels
+        final exported = CoreEngine.exportTcx(
+          parsed.activity,
+          const ActivityEdit(),
+        );
+        final reparsed = CoreEngine.parseTcx(exported.bytes);
+        expect(reparsed.activity.deviceInfo, 'Coros Pace 3');
+        expect(reparsed.activity.calories, 313);
+        expect(reparsed.activity.trackpoints[0].heartRateBpm, 148);
+        expect(reparsed.activity.trackpoints[0].cadenceRpm, 86);
+        expect(reparsed.activity.trackpoints[0].powerWatts, 246);
+        expect(reparsed.activity.trackpoints[1].cadenceRpm, 92);
+        expect(reparsed.activity.trackpoints[1].heartRateBpm, isNull);
+      },
+    );
   });
 }

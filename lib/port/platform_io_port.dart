@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../core/health_workout.dart';
+
 /// A Source File selected by the user from the platform file picker.
 class PickedSourceFile {
   const PickedSourceFile({
@@ -56,4 +58,63 @@ abstract interface class PlatformIoPort {
 
   /// Stream of Source File batches delivered while the app is already running.
   Stream<IncomingSourceBatch> get incomingSourceBatches;
+
+  /// Reads the persisted Recent Sessions JSON index from app-private storage,
+  /// or returns `null` if no history has been saved yet.
+  Future<String?> readRecentSessionsIndex();
+
+  /// Writes the Recent Sessions JSON index to app-private storage.
+  Future<void> writeRecentSessionsIndex(String json);
+
+  /// Saves a cached Source File for [sessionId] in app-private storage.
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+  });
+
+  /// Reads a cached Source File for [sessionId], or `null` if missing.
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  });
+
+  /// Deletes cached Source Files for [sessionId] from app-private storage.
+  Future<void> deleteRecentSessionFiles(String sessionId);
+
+  /// Deletes all cached Recent Session files and index from app-private storage.
+  Future<void> clearAllRecentSessionFiles();
+
+  /// Checks whether on-device Health storage (Android Health Connect or
+  /// iOS Apple HealthKit) is available on this device.
+  Future<HealthPlatformAvailability> checkHealthAvailability();
+
+  /// Requests read-only permissions for workouts, routes, heart rate,
+  /// cadence/steps, distance, and calories from on-device Health storage.
+  Future<HealthPermissionStatus> requestHealthPermissions();
+
+  /// Requests read-only biometric permissions (heart rate, cadence/steps, and
+  /// calories) from on-device Health storage without requiring workout session
+  /// or GPS route permissions.
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions();
+
+  /// Lists recent on-device workouts recorded within the last [lookback].
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  });
+
+  /// Reads time-bounded route, heart rate, cadence/steps, distance, and
+  /// calorie telemetry for [workout] from on-device Health storage.
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  );
+
+  /// Reads time-bounded heart rate, cadence/steps, and calorie telemetry from
+  /// on-device Health storage matching [startTime]..[endTime] (expanded by
+  /// [edgeTolerance]).
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  });
 }

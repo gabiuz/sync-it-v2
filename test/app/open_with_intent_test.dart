@@ -4,10 +4,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/app/sync_it_app.dart';
-import 'package:sync_it/port/platform_io_port.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _IntentFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _IntentFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _IntentFakePort({this.initialBatch});
 
   IncomingSourceBatch? initialBatch;
@@ -150,10 +154,10 @@ void main() {
       );
       addTearDown(port.dispose);
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await _settleIsolateWork(tester);
 
-      expect(find.byKey(const Key('import-source-button')), findsNothing);
+      expect(find.byKey(const Key('speed-dial-fab')), findsNothing);
       expect(find.text('Overview'), findsOneWidget);
       expect(find.text('Edit & Channels'), findsOneWidget);
       expect(find.text('Export'), findsOneWidget);
@@ -176,7 +180,7 @@ void main() {
       );
       addTearDown(port.dispose);
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await _settleIsolateWork(tester);
       expect(find.text('Morning Canal Run'), findsWidgets);
 
@@ -203,7 +207,7 @@ void main() {
       final port = _IntentFakePort();
       addTearDown(port.dispose);
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await tester.pumpAndSettle();
 
       port.emitIncoming(
@@ -246,7 +250,7 @@ void main() {
       final port = _IntentFakePort();
       addTearDown(port.dispose);
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await tester.pumpAndSettle();
 
       port.emitIncoming(
@@ -298,7 +302,7 @@ void main() {
       );
       addTearDown(port.dispose);
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
       await _settleIsolateWork(tester);
       expect(find.text('Morning Canal Run'), findsWidgets);
 
@@ -314,8 +318,14 @@ void main() {
       );
       await _settleIsolateWork(tester);
 
-      expect(find.byKey(const Key('import-source-button')), findsOneWidget);
+      expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
       expect(find.textContaining('Unsupported file type'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'GPX Lab only supports .gpx, .tcx, .fit, and .kml files.',
+        ),
+        findsOneWidget,
+      );
 
       port.emitIncoming(
         const IncomingSourceBatch(
@@ -324,7 +334,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('import-source-button')), findsOneWidget);
+      expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
       expect(
         find.text('Unable to read shared file "broken.fit".'),
         findsOneWidget,

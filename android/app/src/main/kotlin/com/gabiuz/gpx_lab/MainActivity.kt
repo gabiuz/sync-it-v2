@@ -1,28 +1,35 @@
-package com.gabiuz.sync_it
+package com.gabiuz.gpx_lab
 
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
-        private const val METHOD_CHANNEL = "com.gabiuz.sync_it/incoming_files"
-        private const val EVENT_CHANNEL = "com.gabiuz.sync_it/incoming_files_events"
-        private val SUPPORTED_EXTENSIONS = setOf("gpx", "tcx", "fit")
+        private const val METHOD_CHANNEL = "com.gabiuz.gpx_lab/incoming_files"
+        private const val EVENT_CHANNEL = "com.gabiuz.gpx_lab/incoming_files_events"
+        private val SUPPORTED_EXTENSIONS = setOf("gpx", "tcx", "fit", "kml")
     }
 
     private var initialBatch: Map<String, Any>? = null
     private var eventSink: EventChannel.EventSink? = null
+    private val healthConnectBridge by lazy { HealthConnectBridge(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        healthConnectBridge.registerActivityResultLauncher()
         initialBatch = extractBatchFromIntent(intent)
+    }
+
+    override fun onDestroy() {
+        healthConnectBridge.dispose()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -61,6 +68,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
         )
+
+        healthConnectBridge.attach(messenger)
     }
 
     private fun extractBatchFromIntent(intent: Intent?): Map<String, Any>? {
@@ -76,7 +85,7 @@ class MainActivity : FlutterActivity() {
             val ext = fileName.substringAfterLast('.', "").lowercase()
             if (ext.isNotEmpty() && ext !in SUPPORTED_EXTENSIONS) {
                 errors.add(
-                    "Unsupported file type \"$fileName\". Sync-It only supports .gpx, .tcx, and .fit files."
+                    "Unsupported file type \"$fileName\". GPX Lab only supports .gpx, .tcx, .fit, and .kml files."
                 )
                 continue
             }

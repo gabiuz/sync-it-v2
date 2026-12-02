@@ -1,7 +1,8 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/core/core_engine.dart';
+import 'package:gpx_lab/core/core_engine.dart';
 
 void main() {
   group('CoreEngine Channel Stripping Seam', () {
@@ -315,7 +316,7 @@ void main() {
           ]),
         );
 
-        // GPX with GPS kept: cumulative distance, laps/calories, power/temp warnings
+        // GPX with GPS kept: cumulative distance, laps/calories warnings (power/temp now preserved)
         final gpxWarnings = CoreEngine.analyzeExportWarnings(
           activity,
           const ActivityEdit(distanceOverrideMeters: 1200.0),
@@ -326,7 +327,6 @@ void main() {
           containsAll([
             ExportWarningCode.gpxDropsCumulativeDistance,
             ExportWarningCode.gpxDropsLapsAndCalories,
-            ExportWarningCode.gpxDropsPowerAndTemperature,
           ]),
         );
         expect(gpxWarnings.any((w) => w.isBlocking), isFalse);
@@ -342,6 +342,115 @@ void main() {
             (w) => w.code == ExportWarningCode.gpxRequiresGps && w.isBlocking,
           ),
           isTrue,
+        );
+      },
+    );
+
+    test(
+      'Calories and Device Info overrides and clears apply across FIT, TCX, GPX exports and export warnings',
+      () {
+        // 1. Minimal GPX lacking both calories and deviceInfo
+        const minimalGpx = '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Bare Run</name>
+    <trkseg>
+      <trkpt lat="14.600000" lon="120.984000"><time>2026-11-20T06:00:00Z</time></trkpt>
+      <trkpt lat="14.601000" lon="120.984000"><time>2026-11-20T06:01:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+        final bareActivity =
+            CoreEngine.parseGpx(Uint8List.fromList(utf8.encode(minimalGpx)))
+                .activity;
+        expect(bareActivity.calories, isNull);
+        expect(bareActivity.deviceInfo, isNull);
+
+        const addMetaEdit = ActivityEdit(
+          caloriesOverride: 520,
+          deviceInfoOverride: 'Garmin Forerunner 265',
+        );
+
+        final fitAdded = CoreEngine.parseFit(
+          CoreEngine.exportFit(bareActivity, addMetaEdit).bytes,
+        );
+        expect(fitAdded.activity.calories, 520);
+        expect(fitAdded.activity.deviceInfo, 'Garmin Forerunner 265');
+
+        final tcxAdded = CoreEngine.parseTcx(
+          CoreEngine.exportTcx(bareActivity, addMetaEdit).bytes,
+        );
+        expect(tcxAdded.activity.calories, 520);
+        expect(tcxAdded.activity.deviceInfo, 'Garmin Forerunner 265');
+
+        final gpxAddedBytes =
+            CoreEngine.exportGpx(bareActivity, addMetaEdit).bytes;
+        expect(
+          utf8.decode(gpxAddedBytes),
+          contains('creator="Garmin Forerunner 265"'),
+        );
+        expect(
+          CoreEngine.parseGpx(gpxAddedBytes).activity.deviceInfo,
+          'Garmin Forerunner 265',
+        );
+
+        // GPX export warning reflects added calories
+        expect(
+          CoreEngine.analyzeExportWarnings(
+            bareActivity,
+            addMetaEdit,
+            ExportFormat.gpx,
+          ).map((w) => w.code),
+          contains(ExportWarningCode.gpxDropsLapsAndCalories),
+        );
+
+        // 2. Multi-lap activity: override calories & deviceInfo, then clear them
+        final multiLapActivity = buildRichActivity();
+        const overrideEdit = ActivityEdit(
+          caloriesOverride: 400,
+          deviceInfoOverride: 'Coros Pace 3',
+        );
+        final tcxOverridden = CoreEngine.parseTcx(
+          CoreEngine.exportTcx(multiLapActivity, overrideEdit).bytes,
+        );
+        expect(tcxOverridden.activity.calories, 400);
+        expect(tcxOverridden.activity.deviceInfo, 'Coros Pace 3');
+
+        final fitOverridden = CoreEngine.parseFit(
+          CoreEngine.exportFit(multiLapActivity, overrideEdit).bytes,
+        );
+        expect(fitOverridden.activity.calories, 400);
+        expect(fitOverridden.activity.deviceInfo, 'Coros Pace 3');
+
+        const clearEdit = ActivityEdit(
+          clearCalories: true,
+          clearDeviceInfo: true,
+        );
+        final fitCleared = CoreEngine.parseFit(
+          CoreEngine.exportFit(multiLapActivity, clearEdit).bytes,
+        );
+        expect(fitCleared.activity.calories, isNull);
+        expect(fitCleared.activity.deviceInfo, isNull);
+
+        final tcxCleared = CoreEngine.parseTcx(
+          CoreEngine.exportTcx(multiLapActivity, clearEdit).bytes,
+        );
+        expect(tcxCleared.activity.calories, isNull);
+        expect(tcxCleared.activity.deviceInfo, isNull);
+
+        final gpxClearedBytes =
+            CoreEngine.exportGpx(multiLapActivity, clearEdit).bytes;
+        expect(utf8.decode(gpxClearedBytes), contains('creator="GPX Lab"'));
+
+        // Single-lap activity with calories cleared suppresses gpxDropsLapsAndCalories
+        final singleLapWithCal = tcxAdded.activity;
+        expect(
+          CoreEngine.analyzeExportWarnings(
+            singleLapWithCal,
+            clearEdit,
+            ExportFormat.gpx,
+          ).map((w) => w.code),
+          isNot(contains(ExportWarningCode.gpxDropsLapsAndCalories)),
         );
       },
     );

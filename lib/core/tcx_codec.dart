@@ -5,6 +5,7 @@ import 'package:xml/xml.dart';
 
 import 'models.dart';
 import 'summary_calculator.dart';
+import 'xml_track_codec_helpers.dart';
 
 /// Pure-Dart TCX 2.0 parser and serializer.
 class TcxCodec {
@@ -24,36 +25,12 @@ class TcxCodec {
   };
 
   static ParseResult parse(Uint8List bytes, {String? fileName}) {
-    if (bytes.isEmpty) {
-      throw const ActivityParseException(
-        'The selected TCX file is empty. Choose a valid TCX activity file.',
-      );
-    }
-
-    final String xmlString;
-    try {
-      xmlString = utf8.decode(bytes);
-    } on FormatException {
-      throw const ActivityParseException(
-        'Could not read the file as UTF-8 text. Ensure the file is a valid TCX XML file.',
-      );
-    }
-
-    final XmlDocument document;
-    try {
-      document = XmlDocument.parse(xmlString);
-    } on XmlException catch (e) {
-      throw ActivityParseException(
-        'Corrupted TCX XML file: ${e.message}. Export a fresh TCX file from your watch or app and try again.',
-      );
-    }
-
+    final document = XmlTrackCodecHelpers.parseXmlDocument(
+      bytes,
+      formatLabel: 'TCX',
+      expectedRootLocalName: 'TrainingCenterDatabase',
+    );
     final root = document.rootElement;
-    if (root.localName != 'TrainingCenterDatabase') {
-      throw ActivityParseException(
-        'Expected a <TrainingCenterDatabase> root element, found <${root.localName}>. Select a valid TCX file.',
-      );
-    }
 
     final activitiesEl = _firstChildByLocalName(root, 'Activities');
     final activityEls = activitiesEl != null
@@ -74,8 +51,17 @@ class TcxCodec {
     final (title, description) = _splitNotes(notes, fileName);
 
     final creatorEl = _firstChildByLocalName(firstActivity, 'Creator');
-    final deviceInfo =
+    final activityCreator =
         creatorEl != null ? _childText(creatorEl, 'Name') : null;
+    final authorEl = _firstChildByLocalName(root, 'Author');
+    final dbAuthor = authorEl != null ? _childText(authorEl, 'Name') : null;
+    final rootCreator =
+        (root.getAttribute('creator') ?? root.getAttribute('Creator'))?.trim();
+    final deviceInfo = [activityCreator, dbAuthor, rootCreator]
+        .whereType<String>()
+        .map((s) => s.trim())
+        .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    final resolvedDeviceInfo = deviceInfo.isEmpty ? null : deviceInfo;
 
     final lapEls = _childrenByLocalName(firstActivity, 'Lap').toList();
     if (lapEls.isEmpty) {
@@ -100,7 +86,8 @@ class TcxCodec {
           double.tryParse(_childText(lapEl, 'TotalTimeSeconds') ?? '');
       final lapDist =
           double.tryParse(_childText(lapEl, 'DistanceMeters') ?? '');
-      final lapCalories = int.tryParse(_childText(lapEl, 'Calories') ?? '');
+      final lapCalories =
+          XmlTrackCodecHelpers.parseRoundedInt(_childText(lapEl, 'Calories'));
       if (lapCalories != null) {
         totalCalories += lapCalories;
         hasCalories = true;
@@ -146,7 +133,8 @@ class TcxCodec {
             zeroHrCount++;
           }
 
-          int? cad = int.tryParse(_childText(tpEl, 'Cadence') ?? '');
+          int? cad =
+              XmlTrackCodecHelpers.parseRoundedInt(_childText(tpEl, 'Cadence'));
           final ext = _extractTrackpointExtensions(tpEl);
           cad ??= ext.runCadence;
           if (ext.hasUnsupportedExtensions) {
@@ -301,9 +289,16 @@ class TcxCodec {
       );
     }
 
-    final channels = _detectChannels(normalizedPoints);
+    final finalPoints = (!hasAnyDistance &&
+            parsedLaps.any(
+              (l) => l.distanceMeters != null && l.distanceMeters! > 0,
+            ))
+        ? _distributeLapDistances(normalizedPoints, parsedLaps)
+        : normalizedPoints;
+
+    final channels = _detectChannels(finalPoints);
     final laps = _recomputeLaps(
-      normalizedPoints,
+      finalPoints,
       parsedLaps,
       hasCalories ? totalCalories : null,
     );
@@ -312,11 +307,11 @@ class TcxCodec {
       title: title,
       description: description,
       sportType: sportType,
-      trackpoints: normalizedPoints,
+      trackpoints: finalPoints,
       laps: laps,
       availableChannels: channels,
       calories: hasCalories ? totalCalories : null,
-      deviceInfo: deviceInfo,
+      deviceInfo: resolvedDeviceInfo,
     );
 
     return ParseResult(
@@ -630,15 +625,24 @@ class TcxCodec {
   static List<List<Trackpoint>> _partitionPointsByLap(
     List<Trackpoint> points,
     List<Lap> laps,
+  ) =>
+      _partitionPointsByEndTimes(
+        points,
+        [for (final lap in laps) lap.endTime],
+      );
+
+  static List<List<Trackpoint>> _partitionPointsByEndTimes(
+    List<Trackpoint> points,
+    List<DateTime> endTimes,
   ) {
-    final result = List.generate(laps.length, (_) => <Trackpoint>[]);
+    final result = List.generate(endTimes.length, (_) => <Trackpoint>[]);
     var ptIdx = 0;
-    for (var i = 0; i < laps.length; i++) {
-      final lap = laps[i];
-      final isLast = i == laps.length - 1;
+    for (var i = 0; i < endTimes.length; i++) {
+      final endTime = endTimes[i];
+      final isLast = i == endTimes.length - 1;
       while (ptIdx < points.length) {
         final pt = points[ptIdx];
-        if (!isLast && pt.timestamp.isAfter(lap.endTime)) {
+        if (!isLast && pt.timestamp.isAfter(endTime)) {
           break;
         }
         result[i].add(pt);
@@ -664,6 +668,44 @@ class TcxCodec {
     return channels;
   }
 
+  static List<Trackpoint> _distributeLapDistances(
+    List<Trackpoint> points,
+    List<_ParsedLapMeta> metaLaps,
+  ) {
+    if (points.isEmpty || metaLaps.isEmpty) return points;
+    final partitioned = _partitionPointsByEndTimes(
+      points,
+      [for (final meta in metaLaps) meta.endTime],
+    );
+    final distributed = <Trackpoint>[];
+    var runningDist = 0.0;
+    Trackpoint? prevPoint;
+
+    for (var i = 0; i < metaLaps.length; i++) {
+      final meta = metaLaps[i];
+      final lapPoints = partitioned[i];
+      if (lapPoints.isEmpty) {
+        if (meta.distanceMeters != null && meta.distanceMeters! > 0) {
+          runningDist += meta.distanceMeters!;
+        }
+        continue;
+      }
+
+      final scaled = SummaryCalculator.distributeDistanceRange(
+        lapPoints,
+        spanMeters: meta.distanceMeters,
+        startDistanceMeters: runningDist,
+        precedingPoint: prevPoint,
+      );
+      distributed.addAll(scaled);
+      runningDist =
+          scaled.last.cumulativeDistanceMeters ?? runningDist;
+      prevPoint = lapPoints.last;
+    }
+
+    return distributed;
+  }
+
   static List<Lap> _recomputeLaps(
     List<Trackpoint> points,
     List<_ParsedLapMeta> metaLaps,
@@ -679,23 +721,16 @@ class TcxCodec {
       ];
     }
 
+    final partitioned = _partitionPointsByEndTimes(
+      points,
+      [for (final meta in metaLaps) meta.endTime],
+    );
     final result = <Lap>[];
     var prevLapEndDist = 0.0;
-    var ptIdx = 0;
 
     for (var i = 0; i < metaLaps.length; i++) {
       final meta = metaLaps[i];
-      final isLast = i == metaLaps.length - 1;
-
-      final lapPoints = <Trackpoint>[];
-      while (ptIdx < points.length) {
-        final pt = points[ptIdx];
-        if (!isLast && pt.timestamp.isAfter(meta.endTime)) {
-          break;
-        }
-        lapPoints.add(pt);
-        ptIdx++;
-      }
+      final lapPoints = partitioned[i];
 
       int hrSum = 0;
       int hrCount = 0;
@@ -764,9 +799,9 @@ class TcxCodec {
     if (hrEl == null) return null;
     final valText = _childText(hrEl, 'Value');
     if (valText != null) {
-      return int.tryParse(valText) ?? double.tryParse(valText)?.round();
+      return XmlTrackCodecHelpers.parseRoundedInt(valText);
     }
-    return int.tryParse(hrEl.innerText.trim());
+    return XmlTrackCodecHelpers.parseRoundedInt(hrEl.innerText);
   }
 
   static _TcxExtensionData _extractTrackpointExtensions(XmlElement tpEl) {
@@ -784,9 +819,9 @@ class TcxCodec {
         continue;
       }
       if (name == 'runcadence') {
-        runCadence ??= int.tryParse(node.innerText.trim());
+        runCadence ??= XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       } else if (name == 'watts') {
-        watts ??= int.tryParse(node.innerText.trim());
+        watts ??= XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       }
     }
 
@@ -797,26 +832,17 @@ class TcxCodec {
     );
   }
 
-  static XmlElement? _firstChildByLocalName(XmlElement parent, String name) {
-    for (final child in parent.childElements) {
-      if (child.localName == name) return child;
-    }
-    return null;
-  }
+  static XmlElement? _firstChildByLocalName(XmlElement parent, String name) =>
+      XmlTrackCodecHelpers.firstChildByLocalName(parent, name);
 
   static Iterable<XmlElement> _childrenByLocalName(
     XmlElement parent,
     String name,
-  ) {
-    return parent.childElements.where((c) => c.localName == name);
-  }
+  ) =>
+      XmlTrackCodecHelpers.childrenByLocalName(parent, name);
 
-  static String? _childText(XmlElement parent, String localName) {
-    final child = _firstChildByLocalName(parent, localName);
-    if (child == null) return null;
-    final text = child.innerText.trim();
-    return text.isEmpty ? null : text;
-  }
+  static String? _childText(XmlElement parent, String localName) =>
+      XmlTrackCodecHelpers.childText(parent, localName);
 
   static String _fallbackTitle(String? fileName) {
     if (fileName == null || fileName.trim().isEmpty) return 'Untitled Activity';

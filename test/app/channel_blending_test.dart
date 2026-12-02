@@ -3,11 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/app/sync_it_app.dart';
-import 'package:sync_it/core/core_engine.dart';
-import 'package:sync_it/port/platform_io_port.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _BlendFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _BlendFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _BlendFakePort({this.pickedFiles = const []});
 
   List<PickedSourceFile> pickedFiles;
@@ -132,10 +136,10 @@ void main() {
         ],
       );
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: fakePort));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
 
       // Selecting only 1 file shows an error
-      await tester.tap(find.byKey(const Key('blend-channels-button')));
+      await tapSpeedDialAction(tester, const Key('blend-channels-button'));
       await tester.pumpAndSettle();
       expect(
         find.textContaining('2 or more Source Files'),
@@ -158,7 +162,7 @@ void main() {
         }
       }
 
-      await tester.tap(find.byKey(const Key('blend-channels-button')));
+      await tapSpeedDialAction(tester, const Key('blend-channels-button'));
       await waitForFinder(find.text('Overview'));
       await tester.pumpAndSettle();
 

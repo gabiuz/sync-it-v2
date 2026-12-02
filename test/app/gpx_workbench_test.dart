@@ -3,11 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/app/sync_it_app.dart';
-import 'package:sync_it/core/core_engine.dart';
-import 'package:sync_it/port/platform_io_port.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
 
-class FakePlatformIoPort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class FakePlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   FakePlatformIoPort({this.nextPickedFile});
 
   PickedSourceFile? nextPickedFile;
@@ -99,11 +103,11 @@ void main() {
       ),
     );
 
-    await tester.pumpWidget(SyncItApp(platformIoPort: fakePort));
+    await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
 
     // Start screen
-    expect(find.text('Sync-It'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    expect(find.text('GPX Lab'), findsOneWidget);
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();
@@ -168,8 +172,8 @@ void main() {
       ),
     );
 
-    await tester.pumpWidget(SyncItApp(platformIoPort: fakePort));
-    await tester.tap(find.byKey(const Key('import-source-button')));
+    await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+    await tapSpeedDialAction(tester, const Key('import-source-button'));
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();

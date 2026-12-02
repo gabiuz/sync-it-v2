@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/core_engine.dart';
 import 'platform_io_port.dart';
 
 /// Production [PlatformIoPort] backed by file_picker, path_provider, and share_plus.
@@ -13,17 +14,20 @@ class DevicePlatformIoPort implements PlatformIoPort {
   const DevicePlatformIoPort();
 
   static const MethodChannel _incomingMethodChannel = MethodChannel(
-    'com.gabiuz.sync_it/incoming_files',
+    'com.gabiuz.gpx_lab/incoming_files',
   );
   static const EventChannel _incomingEventChannel = EventChannel(
-    'com.gabiuz.sync_it/incoming_files_events',
+    'com.gabiuz.gpx_lab/incoming_files_events',
+  );
+  static const MethodChannel _healthMethodChannel = MethodChannel(
+    'com.gabiuz.gpx_lab/health',
   );
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async {
     final file = await FilePicker.pickFile(
       type: FileType.custom,
-      allowedExtensions: const ['gpx', 'tcx', 'fit'],
+      allowedExtensions: const ['gpx', 'tcx', 'fit', 'kml'],
     );
     if (file == null) return null;
     final bytes = await file.readAsBytes();
@@ -37,7 +41,7 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<List<PickedSourceFile>> pickMultipleSourceFiles() async {
     final files = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['gpx', 'tcx', 'fit'],
+      allowedExtensions: const ['gpx', 'tcx', 'fit', 'kml'],
     );
     if (files.isEmpty) return const [];
     final picked = <PickedSourceFile>[];
@@ -160,6 +164,385 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return IncomingSourceBatch(files: files, errors: errors);
   }
 
+  Future<Directory> _recentSessionsRootDir() async {
+    final supportDir = await getApplicationSupportDirectory();
+    return Directory(
+      '${supportDir.path}${Platform.pathSeparator}recent_sessions',
+    );
+  }
+
+  static String _safePathSegment(String raw) {
+    final sanitized = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      return 'item';
+    }
+    return sanitized;
+  }
+
+  @override
+  Future<String?> readRecentSessionsIndex() async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
+      if (!await indexFile.exists()) return null;
+      return await indexFile.readAsString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeRecentSessionsIndex(String json) async {
+    final root = await _recentSessionsRootDir();
+    if (!await root.exists()) {
+      await root.create(recursive: true);
+    }
+    final tempFile = File('${root.path}${Platform.pathSeparator}index.json.tmp');
+    final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
+    await tempFile.writeAsString(json, flush: true);
+    await tempFile.rename(indexFile.path);
+  }
+
+  @override
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+  }) async {
+    final root = await _recentSessionsRootDir();
+    final sessionDir = Directory(
+      '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
+    );
+    if (!await sessionDir.exists()) {
+      await sessionDir.create(recursive: true);
+    }
+    final target = File(
+      '${sessionDir.path}${Platform.pathSeparator}${_safePathSegment(storedFileName)}',
+    );
+    await target.writeAsBytes(bytes, flush: true);
+  }
+
+  @override
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  }) async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final target = File(
+        '${root.path}${Platform.pathSeparator}'
+        '${_safePathSegment(sessionId)}${Platform.pathSeparator}'
+        '${_safePathSegment(storedFileName)}',
+      );
+      if (!await target.exists()) return null;
+      return await target.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> deleteRecentSessionFiles(String sessionId) async {
+    try {
+      final root = await _recentSessionsRootDir();
+      final sessionDir = Directory(
+        '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
+      );
+      if (await sessionDir.exists()) {
+        await sessionDir.delete(recursive: true);
+      }
+    } catch (_) {
+      // Ignore cleanup errors for missing/locked files.
+    }
+  }
+
+  @override
+  Future<void> clearAllRecentSessionFiles() async {
+    try {
+      final root = await _recentSessionsRootDir();
+      if (await root.exists()) {
+        await root.delete(recursive: true);
+      }
+    } catch (_) {
+      // Ignore cleanup errors.
+    }
+  }
+
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async {
+    try {
+      final raw = await _healthMethodChannel.invokeMethod<String>(
+        'checkAvailability',
+      );
+      switch (raw) {
+        case 'available':
+          return HealthPlatformAvailability.available;
+        case 'updateRequired':
+          return HealthPlatformAvailability.updateRequired;
+        default:
+          return HealthPlatformAvailability.unavailable;
+      }
+    } on MissingPluginException {
+      return HealthPlatformAvailability.unavailable;
+    } on PlatformException {
+      return HealthPlatformAvailability.unavailable;
+    }
+  }
+
+  @override
+  Future<HealthPermissionStatus> requestHealthPermissions() =>
+      _invokePermissionRequest('requestPermissions');
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() =>
+      _invokePermissionRequest('requestBiometricsPermissions');
+
+  Future<HealthPermissionStatus> _invokePermissionRequest(String method) async {
+    try {
+      final raw = await _healthMethodChannel.invokeMethod<String>(method);
+      switch (raw) {
+        case 'granted':
+          return HealthPermissionStatus.granted;
+        case 'denied':
+          return HealthPermissionStatus.denied;
+        default:
+          return HealthPermissionStatus.unavailable;
+      }
+    } on MissingPluginException {
+      return HealthPermissionStatus.unavailable;
+    } on PlatformException {
+      return HealthPermissionStatus.denied;
+    }
+  }
+
+  @override
+  Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
+    Duration lookback = const Duration(days: 30),
+  }) async {
+    final rawList = await _healthMethodChannel.invokeMethod<List<dynamic>>(
+      'listRecentWorkouts',
+      <String, Object?>{'lookbackDays': lookback.inDays},
+    );
+    if (rawList == null) return const [];
+
+    final workouts = <HealthWorkoutSummary>[];
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final id = item['id'];
+      final startMs = item['startTimeMs'];
+      final endMs = item['endTimeMs'];
+      if (id is! String || startMs is! int || endMs is! int) continue;
+
+      final channels = <Channel>{};
+      final rawChannels = item['availableChannels'];
+      if (rawChannels is List) {
+        for (final ch in rawChannels) {
+          if (ch is String) {
+            for (final value in Channel.values) {
+              if (value.name == ch) {
+                channels.add(value);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      final rawDistance = item['distanceMeters'];
+      final rawCalories = item['calories'];
+      workouts.add(
+        HealthWorkoutSummary(
+          id: id,
+          title: item['title'] is String ? item['title'] as String : null,
+          sportType: HealthSportMapper.fromRaw(item['sportType']?.toString()),
+          startTime: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
+          endTime: DateTime.fromMillisecondsSinceEpoch(endMs, isUtc: true),
+          distanceMeters: rawDistance is num ? rawDistance.toDouble() : null,
+          calories: rawCalories is num ? rawCalories.round() : null,
+          sourceAppName: item['sourceAppName'] is String
+              ? item['sourceAppName'] as String
+              : null,
+          availableChannels: Set.unmodifiable(channels),
+        ),
+      );
+    }
+
+    workouts.sort((a, b) => b.startTime.compareTo(a.startTime));
+    return workouts;
+  }
+
+  @override
+  Future<HealthWorkoutPayload> readHealthWorkoutPayload(
+    HealthWorkoutSummary workout,
+  ) async {
+    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
+      'readWorkoutPayload',
+      <String, Object?>{
+        'id': workout.id,
+        'startTimeMs': workout.startTime.toUtc().millisecondsSinceEpoch,
+        'endTimeMs': workout.endTime.toUtc().millisecondsSinceEpoch,
+      },
+    );
+    if (raw == null) {
+      return HealthWorkoutPayload(summary: workout);
+    }
+
+    final routePoints = <HealthRoutePoint>[];
+    final rawRoute = raw['routePoints'];
+    if (rawRoute is List) {
+      for (final pt in rawRoute) {
+        if (pt is! Map) continue;
+        final ts = pt['timestampMs'];
+        final lat = pt['latitude'];
+        final lon = pt['longitude'];
+        if (ts is! int || lat is! num || lon is! num) continue;
+        final ele = pt['elevationMeters'];
+        routePoints.add(
+          HealthRoutePoint(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            latitude: lat.toDouble(),
+            longitude: lon.toDouble(),
+            elevationMeters: ele is num ? ele.toDouble() : null,
+          ),
+        );
+      }
+    }
+
+    final hrSamples = _parseHeartRateSamples(raw['heartRateSamples']);
+    final cadenceSamples = _parseCadenceSamples(raw['cadenceSamples']);
+    final stepIntervals = _parseStepIntervals(raw['stepIntervals']);
+
+    final distanceSamples = <HealthDistanceSample>[];
+    final rawDistances = raw['distanceSamples'];
+    if (rawDistances is List) {
+      for (final s in rawDistances) {
+        if (s is! Map) continue;
+        final sStart = s['startTimeMs'];
+        final sEnd = s['endTimeMs'];
+        final dist = s['distanceMeters'];
+        if (sStart is! int || sEnd is! int || dist is! num) continue;
+        distanceSamples.add(
+          HealthDistanceSample(
+            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
+            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
+            distanceMeters: dist.toDouble(),
+          ),
+        );
+      }
+    }
+
+    final totalDist = raw['totalDistanceMeters'];
+    final totalCal = raw['totalCalories'];
+
+    return HealthWorkoutPayload(
+      summary: workout,
+      routePoints: routePoints,
+      heartRateSamples: hrSamples,
+      cadenceSamples: cadenceSamples,
+      stepIntervals: stepIntervals,
+      distanceSamples: distanceSamples,
+      totalDistanceMeters:
+          totalDist is num ? totalDist.toDouble() : workout.distanceMeters,
+      totalCalories: totalCal is num ? totalCal.round() : workout.calories,
+    );
+  }
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async {
+    final queryStart = startTime.toUtc().subtract(edgeTolerance);
+    final queryEnd = endTime.toUtc().add(edgeTolerance);
+    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
+      'readBiometrics',
+      <String, Object?>{
+        'startTimeMs': queryStart.millisecondsSinceEpoch,
+        'endTimeMs': queryEnd.millisecondsSinceEpoch,
+      },
+    );
+    if (raw == null) {
+      return HealthBiometricsPayload(
+        startTime: startTime.toUtc(),
+        endTime: endTime.toUtc(),
+      );
+    }
+
+    final hrSamples = _parseHeartRateSamples(raw['heartRateSamples']);
+    final cadenceSamples = _parseCadenceSamples(raw['cadenceSamples']);
+    final stepIntervals = _parseStepIntervals(raw['stepIntervals']);
+
+    final totalCal = raw['totalCalories'];
+    return HealthBiometricsPayload(
+      startTime: startTime.toUtc(),
+      endTime: endTime.toUtc(),
+      heartRateSamples: hrSamples,
+      cadenceSamples: cadenceSamples,
+      stepIntervals: stepIntervals,
+      totalCalories: totalCal is num ? totalCal.round() : null,
+    );
+  }
+
+  static List<HealthHeartRateSample> _parseHeartRateSamples(dynamic rawHr) {
+    final hrSamples = <HealthHeartRateSample>[];
+    if (rawHr is List) {
+      for (final s in rawHr) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final bpm = s['bpm'];
+        if (ts is! int || bpm is! num) continue;
+        hrSamples.add(
+          HealthHeartRateSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            bpm: bpm.round(),
+          ),
+        );
+      }
+    }
+    return hrSamples;
+  }
+
+  static List<HealthCadenceSample> _parseCadenceSamples(dynamic rawCadence) {
+    final cadenceSamples = <HealthCadenceSample>[];
+    if (rawCadence is List) {
+      for (final s in rawCadence) {
+        if (s is! Map) continue;
+        final ts = s['timestampMs'];
+        final rpm = s['rpm'];
+        if (ts is! int || rpm is! num) continue;
+        cadenceSamples.add(
+          HealthCadenceSample(
+            timestamp: DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true),
+            rpm: rpm.round(),
+          ),
+        );
+      }
+    }
+    return cadenceSamples;
+  }
+
+  static List<HealthStepIntervalSample> _parseStepIntervals(dynamic rawSteps) {
+    final stepIntervals = <HealthStepIntervalSample>[];
+    if (rawSteps is List) {
+      for (final s in rawSteps) {
+        if (s is! Map) continue;
+        final sStart = s['startTimeMs'];
+        final sEnd = s['endTimeMs'];
+        final steps = s['steps'];
+        if (sStart is! int || sEnd is! int || steps is! num) continue;
+        stepIntervals.add(
+          HealthStepIntervalSample(
+            startTime: DateTime.fromMillisecondsSinceEpoch(sStart, isUtc: true),
+            endTime: DateTime.fromMillisecondsSinceEpoch(sEnd, isUtc: true),
+            steps: steps.round(),
+          ),
+        );
+      }
+    }
+    return stepIntervals;
+  }
+
   static String _mimeTypeForFileName(String fileName) {
     final lower = fileName.toLowerCase();
     if (lower.endsWith('.fit')) {
@@ -167,6 +550,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
     }
     if (lower.endsWith('.tcx')) {
       return 'application/vnd.garmin.tcx+xml';
+    }
+    if (lower.endsWith('.kml')) {
+      return 'application/vnd.google-earth.kml+xml';
     }
     return 'application/gpx+xml';
   }

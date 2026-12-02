@@ -65,9 +65,11 @@ class SummaryCalculator {
       }
     }
 
-    final effectiveDistance = gpsDistance > 0
-        ? gpsDistance
-        : (points.last.cumulativeDistanceMeters ?? 0.0);
+    final recordedDistance = _resolveRecordedDistance(
+      points,
+      activity.laps,
+    );
+    final effectiveDistance = recordedDistance ?? gpsDistance;
 
     final avgPace = (effectiveDistance > 0 && duration.inMilliseconds > 0)
         ? (duration.inMilliseconds / 1000.0) / (effectiveDistance / 1000.0)
@@ -125,7 +127,6 @@ class SummaryCalculator {
     final points = activity.trackpoints;
     var gpsDistance = 0.0;
     Trackpoint? prevGps;
-    double? recordedDistance;
 
     for (final pt in points) {
       if (pt.latitude != null && pt.longitude != null) {
@@ -139,24 +140,9 @@ class SummaryCalculator {
         }
         prevGps = pt;
       }
-      if (pt.cumulativeDistanceMeters != null) {
-        recordedDistance = pt.cumulativeDistanceMeters;
-      }
     }
 
-    if (recordedDistance == null &&
-        activity.availableChannels.contains(Channel.distance) &&
-        activity.laps.isNotEmpty) {
-      var lapSum = 0.0;
-      var hasLapDist = false;
-      for (final lap in activity.laps) {
-        if (lap.distanceMeters != null) {
-          lapSum += lap.distanceMeters!;
-          hasLapDist = true;
-        }
-      }
-      if (hasLapDist) recordedDistance = lapSum;
-    }
+    final recordedDistance = _resolveRecordedDistance(points, activity.laps);
 
     final effectiveDistance =
         distanceOverrideMeters ?? recordedDistance ?? gpsDistance;
@@ -233,42 +219,12 @@ class SummaryCalculator {
           pt.cumulativeDistanceMeters ?? cumulative;
     }
 
-    final baseTotal = baseDistances.last;
-    final totalDurationMs =
-        points.last.timestamp.difference(points.first.timestamp).inMilliseconds;
-
-    final scaledPoints = <Trackpoint>[];
-    for (var i = 0; i < points.length; i++) {
-      final pt = points[i];
-      double scaledDist;
-      if (i == points.length - 1) {
-        scaledDist = safeTarget;
-      } else if (baseTotal > 0) {
-        scaledDist = baseDistances[i] * (safeTarget / baseTotal);
-      } else if (totalDurationMs > 0) {
-        final elapsedMs =
-            pt.timestamp.difference(points.first.timestamp).inMilliseconds;
-        scaledDist = safeTarget * (elapsedMs / totalDurationMs);
-      } else if (points.length > 1) {
-        scaledDist = safeTarget * (i / (points.length - 1));
-      } else {
-        scaledDist = safeTarget;
-      }
-
-      scaledPoints.add(
-        Trackpoint(
-          timestamp: pt.timestamp,
-          latitude: pt.latitude,
-          longitude: pt.longitude,
-          elevationMeters: pt.elevationMeters,
-          cumulativeDistanceMeters: scaledDist,
-          heartRateBpm: pt.heartRateBpm,
-          cadenceRpm: pt.cadenceRpm,
-          powerWatts: pt.powerWatts,
-          temperatureCelsius: pt.temperatureCelsius,
-        ),
-      );
-    }
+    final scaledPoints = _scalePointsByBaseDistances(
+      points,
+      baseDistances: baseDistances,
+      startDistanceMeters: 0.0,
+      targetEndMeters: safeTarget,
+    );
 
     final scaledLaps = <Lap>[];
     if (activity.laps.isNotEmpty) {
@@ -312,6 +268,127 @@ class SummaryCalculator {
     );
   }
 
+  /// Proportionally distributes [spanMeters] across [points] starting from
+  /// [startDistanceMeters], using 2D Haversine segments (falling back to
+  /// elapsed time or sample index when GPS distance is zero). When [spanMeters]
+  /// is `null`, the 2D Haversine span is used directly.
+  static List<Trackpoint> distributeDistanceRange(
+    List<Trackpoint> points, {
+    double? spanMeters,
+    double startDistanceMeters = 0.0,
+    Trackpoint? precedingPoint,
+  }) {
+    if (points.isEmpty) return points;
+    final baseDistances = List<double>.filled(points.length, 0.0);
+    var cumulative = 0.0;
+    Trackpoint? prevGps = (precedingPoint != null &&
+            precedingPoint.latitude != null &&
+            precedingPoint.longitude != null)
+        ? precedingPoint
+        : null;
+
+    for (var i = 0; i < points.length; i++) {
+      final pt = points[i];
+      if (pt.latitude != null && pt.longitude != null) {
+        if (prevGps != null) {
+          cumulative += haversineMeters(
+            prevGps.latitude!,
+            prevGps.longitude!,
+            pt.latitude!,
+            pt.longitude!,
+          );
+        }
+        prevGps = pt;
+      }
+      baseDistances[i] = cumulative;
+    }
+
+    final safeSpan = math.max(0.0, spanMeters ?? baseDistances.last);
+    return _scalePointsByBaseDistances(
+      points,
+      baseDistances: baseDistances,
+      startDistanceMeters: startDistanceMeters,
+      targetEndMeters: startDistanceMeters + safeSpan,
+      precedingPoint: precedingPoint,
+    );
+  }
+
+  static double? _resolveRecordedDistance(
+    List<Trackpoint> points,
+    List<Lap> laps,
+  ) {
+    double? recordedDistance;
+    for (final pt in points) {
+      if (pt.cumulativeDistanceMeters != null) {
+        recordedDistance = pt.cumulativeDistanceMeters;
+      }
+    }
+    if (recordedDistance != null) return recordedDistance;
+
+    if (laps.isNotEmpty) {
+      var lapSum = 0.0;
+      var hasLapDist = false;
+      for (final lap in laps) {
+        if (lap.distanceMeters != null) {
+          lapSum += lap.distanceMeters!;
+          hasLapDist = true;
+        }
+      }
+      if (hasLapDist) return lapSum;
+    }
+    return null;
+  }
+
+  static List<Trackpoint> _scalePointsByBaseDistances(
+    List<Trackpoint> points, {
+    required List<double> baseDistances,
+    required double startDistanceMeters,
+    required double targetEndMeters,
+    Trackpoint? precedingPoint,
+  }) {
+    final baseTotal = baseDistances.last;
+    final span = math.max(0.0, targetEndMeters - startDistanceMeters);
+    final originTime = precedingPoint?.timestamp ?? points.first.timestamp;
+    final totalDurationMs =
+        points.last.timestamp.difference(originTime).inMilliseconds;
+
+    final scaledPoints = <Trackpoint>[];
+    for (var i = 0; i < points.length; i++) {
+      final pt = points[i];
+      final double scaledDist;
+      if (i == points.length - 1) {
+        scaledDist = startDistanceMeters + span;
+      } else if (baseTotal > 0) {
+        scaledDist = startDistanceMeters + baseDistances[i] * (span / baseTotal);
+      } else if (totalDurationMs > 0) {
+        final elapsedMs =
+            math.max(0, pt.timestamp.difference(originTime).inMilliseconds);
+        scaledDist = startDistanceMeters + span * (elapsedMs / totalDurationMs);
+      } else if (precedingPoint != null) {
+        scaledDist = startDistanceMeters + span * ((i + 1) / points.length);
+      } else if (points.length > 1) {
+        scaledDist = startDistanceMeters + span * (i / (points.length - 1));
+      } else {
+        scaledDist = startDistanceMeters + span;
+      }
+
+      scaledPoints.add(
+        Trackpoint(
+          timestamp: pt.timestamp,
+          latitude: pt.latitude,
+          longitude: pt.longitude,
+          elevationMeters: pt.elevationMeters,
+          cumulativeDistanceMeters: scaledDist,
+          heartRateBpm: pt.heartRateBpm,
+          cadenceRpm: pt.cadenceRpm,
+          powerWatts: pt.powerWatts,
+          temperatureCelsius: pt.temperatureCelsius,
+        ),
+      );
+    }
+    return scaledPoints;
+  }
+
   /// Applies metadata edits, Distance Override, and Channel stripping to
   /// [activity] without mutating the input.
   static Activity applyEdits(Activity activity, ActivityEdit edit) {
@@ -326,9 +403,11 @@ class SummaryCalculator {
     final stripCad = stripped.contains(StrippableChannel.cadence);
     final stripPower = stripped.contains(StrippableChannel.power);
     final stripTemp = stripped.contains(StrippableChannel.temperature);
-    final stripCalories = stripped.contains(StrippableChannel.calories);
+    final stripCalories =
+        edit.clearCalories || stripped.contains(StrippableChannel.calories);
     final stripLaps = stripped.contains(StrippableChannel.laps);
-    final stripDeviceInfo = stripped.contains(StrippableChannel.deviceInfo);
+    final stripDeviceInfo =
+        edit.clearDeviceInfo || stripped.contains(StrippableChannel.deviceInfo);
 
     var points = baseActivity.trackpoints;
     if (stripGps && points.isNotEmpty) {
@@ -370,9 +449,15 @@ class SummaryCalculator {
       );
     }
 
-    final effectiveCalories = stripCalories ? null : baseActivity.calories;
-    final effectiveDeviceInfo =
-        stripDeviceInfo ? null : baseActivity.deviceInfo;
+    final effectiveCalories =
+        stripCalories ? null : (edit.caloriesOverride ?? baseActivity.calories);
+    final effectiveDeviceInfo = stripDeviceInfo
+        ? null
+        : (edit.deviceInfoOverride != null
+            ? (edit.deviceInfoOverride!.trim().isEmpty
+                ? null
+                : edit.deviceInfoOverride!.trim())
+            : baseActivity.deviceInfo);
 
     final List<Lap> effectiveLaps;
     if (stripLaps && strippedPoints.isNotEmpty) {
@@ -385,20 +470,31 @@ class SummaryCalculator {
         ),
       ];
     } else {
-      effectiveLaps = baseActivity.laps
-          .map(
-            (lap) => Lap(
-              startTime: lap.startTime,
-              endTime: lap.endTime,
-              distanceMeters: lap.distanceMeters,
-              avgHeartRateBpm: stripHr ? null : lap.avgHeartRateBpm,
-              maxHeartRateBpm: stripHr ? null : lap.maxHeartRateBpm,
-              avgCadenceRpm: stripCad ? null : lap.avgCadenceRpm,
-              maxCadenceRpm: stripCad ? null : lap.maxCadenceRpm,
-              calories: stripCalories ? null : lap.calories,
-            ),
-          )
-          .toList();
+      final redistributedLapCalories =
+          (!stripCalories && edit.caloriesOverride != null)
+              ? _distributeLapCalories(baseActivity.laps, effectiveCalories!)
+              : null;
+      effectiveLaps = [
+        for (var i = 0; i < baseActivity.laps.length; i++)
+          Lap(
+            startTime: baseActivity.laps[i].startTime,
+            endTime: baseActivity.laps[i].endTime,
+            distanceMeters: baseActivity.laps[i].distanceMeters,
+            avgHeartRateBpm:
+                stripHr ? null : baseActivity.laps[i].avgHeartRateBpm,
+            maxHeartRateBpm:
+                stripHr ? null : baseActivity.laps[i].maxHeartRateBpm,
+            avgCadenceRpm:
+                stripCad ? null : baseActivity.laps[i].avgCadenceRpm,
+            maxCadenceRpm:
+                stripCad ? null : baseActivity.laps[i].maxCadenceRpm,
+            calories: stripCalories
+                ? null
+                : (redistributedLapCalories != null
+                    ? redistributedLapCalories[i]
+                    : baseActivity.laps[i].calories),
+          ),
+      ];
     }
 
     return Activity(
@@ -449,6 +545,30 @@ class SummaryCalculator {
         ),
       );
     }
+    return result;
+  }
+
+  static List<int> _distributeLapCalories(List<Lap> laps, int totalCalories) {
+    if (laps.isEmpty) return const [];
+    if (laps.length == 1) return [totalCalories];
+    final totalMs = laps.fold<int>(
+      0,
+      (sum, lap) => sum + lap.duration.inMilliseconds,
+    );
+    final result = List<int>.filled(laps.length, 0);
+    if (totalMs <= 0) {
+      result[0] = totalCalories;
+      return result;
+    }
+    var assigned = 0;
+    for (var i = 0; i < laps.length - 1; i++) {
+      final share =
+          (totalCalories * (laps[i].duration.inMilliseconds / totalMs))
+              .floor();
+      result[i] = share;
+      assigned += share;
+    }
+    result[laps.length - 1] = totalCalories - assigned;
     return result;
   }
 
@@ -518,12 +638,9 @@ class SummaryCalculator {
         activity.availableChannels.contains(Channel.distance);
     final hasLaps =
         activity.laps.length > 1 && !stripped.contains(StrippableChannel.laps);
-    final hasCalories =
-        activity.calories != null &&
-        !stripped.contains(StrippableChannel.calories);
-    final hasPower =
-        activity.availableChannels.contains(Channel.power) &&
-        !stripped.contains(StrippableChannel.power);
+    final hasCalories = !edit.clearCalories &&
+        !stripped.contains(StrippableChannel.calories) &&
+        (edit.caloriesOverride ?? activity.calories) != null;
     final hasTemperature =
         activity.availableChannels.contains(Channel.temperature) &&
         !stripped.contains(StrippableChannel.temperature);
@@ -566,7 +683,7 @@ class SummaryCalculator {
             const ExportWarning(
               code: ExportWarningCode.tcxDropsTemperature,
               message:
-                  'TCX 2.0 does not support Temperature; temperature data will be dropped unless you export as FIT.',
+                  'TCX 2.0 does not support Temperature; temperature data will be dropped unless you export as FIT or GPX.',
             ),
           );
         }
@@ -602,12 +719,42 @@ class SummaryCalculator {
             ),
           );
         }
-        if (hasPower || hasTemperature) {
+        break;
+
+      case ExportFormat.kml:
+        if (!hasGps) {
           warnings.add(
             const ExportWarning(
-              code: ExportWarningCode.gpxDropsPowerAndTemperature,
+              code: ExportWarningCode.kmlRequiresGps,
               message:
-                  'GPX 1.1 drops Power and Temperature channels; choose FIT to preserve all sensor channels.',
+                  'KML requires GPS coordinates on every trackpoint. Choose FIT or TCX for a mapless Export File, or re-enable GPS Position.',
+              isBlocking: true,
+            ),
+          );
+        }
+        warnings.add(
+          const ExportWarning(
+            code: ExportWarningCode.kmlNotAcceptedByStrava,
+            message:
+                'Strava\'s manual web uploader does not accept KML files (only FIT, TCX, and GPX). Choose FIT, TCX, or GPX to upload to Strava.',
+          ),
+        );
+        if (hasDistance) {
+          warnings.add(
+            ExportWarning(
+              code: ExportWarningCode.kmlDropsCumulativeDistance,
+              message: edit.distanceOverrideMeters != null
+                  ? 'KML cannot carry cumulative distance. Your Distance Override will be dropped on KML export—choose FIT or TCX to preserve it.'
+                  : 'KML drops cumulative distance; target platforms recalculate distance from raw GPS points.',
+            ),
+          );
+        }
+        if (hasLaps || hasCalories) {
+          warnings.add(
+            const ExportWarning(
+              code: ExportWarningCode.kmlDropsLapsAndCalories,
+              message:
+                  'KML does not carry structured Laps or Calories; choose FIT or TCX to preserve them.',
             ),
           );
         }

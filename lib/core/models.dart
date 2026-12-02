@@ -31,8 +31,9 @@ enum StrippableChannel {
 /// Supported Export File formats.
 enum ExportFormat {
   fit('fit', 'FIT'),
+  tcx('tcx', 'TCX 2.0'),
   gpx('gpx', 'GPX 1.1'),
-  tcx('tcx', 'TCX 2.0');
+  kml('kml', 'KML 2.2');
 
   const ExportFormat(this.extension, this.displayName);
 
@@ -115,9 +116,12 @@ enum ExportWarningCode {
   gpxRequiresGps,
   gpxDropsCumulativeDistance,
   gpxDropsLapsAndCalories,
-  gpxDropsPowerAndTemperature,
   tcxNarrowsSportCategory,
   tcxDropsTemperature,
+  kmlRequiresGps,
+  kmlDropsCumulativeDistance,
+  kmlDropsLapsAndCalories,
+  kmlNotAcceptedByStrava,
 }
 
 /// Format-specific lossy-export or blocking warning surfaced on the Export tab.
@@ -293,6 +297,10 @@ class ActivityEdit {
     this.description,
     this.sportType,
     this.distanceOverrideMeters,
+    this.caloriesOverride,
+    this.clearCalories = false,
+    this.deviceInfoOverride,
+    this.clearDeviceInfo = false,
     this.strippedChannels = const {},
   });
 
@@ -300,6 +308,10 @@ class ActivityEdit {
   final String? description;
   final SportType? sportType;
   final double? distanceOverrideMeters;
+  final int? caloriesOverride;
+  final bool clearCalories;
+  final String? deviceInfoOverride;
+  final bool clearDeviceInfo;
   final Set<StrippableChannel> strippedChannels;
 }
 

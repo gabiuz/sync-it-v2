@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/app/sync_it_app.dart';
-import 'package:sync_it/core/core_engine.dart';
-import 'package:sync_it/port/platform_io_port.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
+
+import 'test_helpers.dart';
 
 // 1x1 transparent PNG bytes.
 final _transparentPng = Uint8List.fromList(const [
@@ -129,7 +131,9 @@ class _FakeTileHttpResponse extends Stream<List<int>>
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-class _InspectorFakePort implements PlatformIoPort {
+class _InspectorFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _InspectorFakePort({
     required this.nextPickedFile,
     required this.online,
@@ -290,13 +294,28 @@ void main() {
           online: true,
         );
 
-        await tester.pumpWidget(SyncItApp(platformIoPort: port));
-        await tester.tap(find.byKey(const Key('import-source-button')));
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
         await _pumpUntilSettledAsync(tester);
 
         expect(find.byType(FlutterMap), findsOneWidget);
         expect(find.byKey(const Key('osm-route-map')), findsOneWidget);
         expect(find.byKey(const Key('offline-route-canvas')), findsNothing);
+        expect(
+          tester
+              .widget<TileLayer>(find.byType(TileLayer))
+              .tileProvider
+              .headers['User-Agent'],
+          'flutter_map (com.gabiuz.gpxlab)',
+        );
+        expect(
+          tester
+              .widget<PolylineLayer>(find.byType(PolylineLayer))
+              .polylines
+              .single
+              .color,
+          const Color(0xFF1D63ED),
+        );
 
         // Scroll down from the title card (above the interactive map) to verify
         // charts, scrubbing, and lap breakdown table.
@@ -332,8 +351,8 @@ void main() {
         online: true,
       );
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(seconds: 1));
@@ -358,8 +377,8 @@ void main() {
         online: false,
       );
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(seconds: 1));
@@ -385,8 +404,8 @@ void main() {
         online: true,
       );
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: port));
-      await tester.tap(find.byKey(const Key('import-source-button')));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpUntilSettledAsync(tester);
 
       expect(find.byKey(const Key('mapless-indoor-state')), findsOneWidget);
@@ -407,6 +426,8 @@ void main() {
         scrollable: overviewScrollable,
       );
       expect(find.byKey(const Key('chart-elevation-unavailable')), findsOneWidget);
+      expect(find.text('Not in file'), findsWidgets);
+      expect(find.text('Unavailable'), findsNothing);
     },
   );
 }

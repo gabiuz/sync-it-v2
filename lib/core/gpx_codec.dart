@@ -5,6 +5,7 @@ import 'package:xml/xml.dart';
 
 import 'models.dart';
 import 'summary_calculator.dart';
+import 'xml_track_codec_helpers.dart';
 
 /// Pure-Dart GPX 1.1 parser and serializer.
 class GpxCodec {
@@ -22,42 +23,21 @@ class GpxCodec {
     'cadence',
     'power',
     'watts',
+    'atemp',
+    'temp',
+    'temperature',
   };
 
   static ParseResult parse(Uint8List bytes, {String? fileName}) {
-    if (bytes.isEmpty) {
-      throw const ActivityParseException(
-        'The selected GPX file is empty. Choose a valid GPX activity file.',
-      );
-    }
-
-    final String xmlString;
-    try {
-      xmlString = utf8.decode(bytes);
-    } on FormatException {
-      throw const ActivityParseException(
-        'Could not read the file as UTF-8 text. Ensure the file is a valid GPX XML file.',
-      );
-    }
-
-    final XmlDocument document;
-    try {
-      document = XmlDocument.parse(xmlString);
-    } on XmlException catch (e) {
-      throw ActivityParseException(
-        'Corrupted GPX XML file: ${e.message}. Export a fresh GPX file from your watch or app and try again.',
-      );
-    }
-
+    final document = XmlTrackCodecHelpers.parseXmlDocument(
+      bytes,
+      formatLabel: 'GPX',
+      expectedRootLocalName: 'gpx',
+    );
     final root = document.rootElement;
-    if (root.localName != 'gpx') {
-      throw ActivityParseException(
-        'Expected a <gpx> root element, found <${root.localName}>. Select a valid GPX file.',
-      );
-    }
 
-    final metadata = _firstChildByLocalName(root, 'metadata');
-    final tracks = _childrenByLocalName(root, 'trk').toList();
+    final metadata = XmlTrackCodecHelpers.firstChildByLocalName(root, 'metadata');
+    final tracks = XmlTrackCodecHelpers.childrenByLocalName(root, 'trk').toList();
     if (tracks.isEmpty) {
       throw const ActivityParseException(
         'This GPX file contains no <trk> track data. Route-only or empty GPX files cannot be imported as an activity.',
@@ -65,24 +45,44 @@ class GpxCodec {
     }
 
     final firstTrack = tracks.first;
-    final rawTitle = _childText(firstTrack, 'name') ??
-        (metadata != null ? _childText(metadata, 'name') : null) ??
-        _fallbackTitle(fileName);
-    final rawDesc = _childText(firstTrack, 'desc') ??
-        (metadata != null ? _childText(metadata, 'desc') : null) ??
+    final rawTitle = XmlTrackCodecHelpers.childText(firstTrack, 'name') ??
+        (metadata != null
+            ? XmlTrackCodecHelpers.childText(metadata, 'name')
+            : null) ??
+        XmlTrackCodecHelpers.fallbackTitle(fileName);
+    final rawDesc = XmlTrackCodecHelpers.childText(firstTrack, 'desc') ??
+        (metadata != null
+            ? XmlTrackCodecHelpers.childText(metadata, 'desc')
+            : null) ??
         '';
-    final rawType = _childText(firstTrack, 'type');
+    final rawType = XmlTrackCodecHelpers.childText(firstTrack, 'type');
     final sportType = SportType.fromGpxType(rawType);
+    final authorEl = metadata != null
+        ? XmlTrackCodecHelpers.firstChildByLocalName(metadata, 'author')
+        : null;
+    final authorName =
+        authorEl != null ? XmlTrackCodecHelpers.childText(authorEl, 'name') : null;
+    final rootCreator = root.getAttribute('creator')?.trim();
+    final deviceInfo = (authorName != null && authorName.isNotEmpty)
+        ? authorName
+        : (rootCreator != null && rootCreator.isNotEmpty ? rootCreator : null);
 
-    final rawPoints = <Trackpoint>[];
+    final trackTotalDistances = <double?>[
+      for (final trk in tracks) _extractTrackTotalDistance(trk),
+    ];
+
+    final rawPoints = <({int tag, Trackpoint point})>[];
     var missingTimestampCount = 0;
     var zeroHrCount = 0;
     var unsupportedExtensionCount = 0;
 
-    for (final trk in tracks) {
-      for (final seg in _childrenByLocalName(trk, 'trkseg')) {
-        for (final trkpt in _childrenByLocalName(seg, 'trkpt')) {
-          final timeText = _childText(trkpt, 'time');
+    for (var trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      final trk = tracks[trackIndex];
+      for (final seg
+          in XmlTrackCodecHelpers.childrenByLocalName(trk, 'trkseg')) {
+        for (final trkpt
+            in XmlTrackCodecHelpers.childrenByLocalName(seg, 'trkpt')) {
+          final timeText = XmlTrackCodecHelpers.childText(trkpt, 'time');
           if (timeText == null || timeText.trim().isEmpty) {
             missingTimestampCount++;
             continue;
@@ -96,15 +96,16 @@ class GpxCodec {
 
           final lat = double.tryParse(trkpt.getAttribute('lat') ?? '');
           final lon = double.tryParse(trkpt.getAttribute('lon') ?? '');
-          final eleText = _childText(trkpt, 'ele');
+          final eleText = XmlTrackCodecHelpers.childText(trkpt, 'ele');
           final ele = eleText != null ? double.tryParse(eleText.trim()) : null;
 
           final ext = _extractExtensions(trkpt);
           if (ext.droppedZeroHr) zeroHrCount++;
           if (ext.hasUnsupportedExtensions) unsupportedExtensionCount++;
 
-          rawPoints.add(
-            Trackpoint(
+          rawPoints.add((
+            tag: trackIndex,
+            point: Trackpoint(
               timestamp: timestamp,
               latitude: lat,
               longitude: lon,
@@ -112,8 +113,9 @@ class GpxCodec {
               heartRateBpm: ext.heartRate,
               cadenceRpm: ext.cadence,
               powerWatts: ext.power,
+              temperatureCelsius: ext.temperature,
             ),
-          );
+          ));
         }
       }
     }
@@ -121,7 +123,7 @@ class GpxCodec {
     if (rawPoints.isEmpty) {
       if (missingTimestampCount > 0) {
         throw const ActivityParseException(
-          'This GPX file has trackpoints without <time> timestamps (likely a planned route). Sync-It requires timestamped trackpoints.',
+          'This GPX file has trackpoints without <time> timestamps (likely a planned route). GPX Lab requires timestamped trackpoints.',
         );
       }
       throw const ActivityParseException(
@@ -136,106 +138,35 @@ class GpxCodec {
     }
 
     final diagnostics = <Diagnostic>[];
+    final normalizedEntries =
+        XmlTrackCodecHelpers.normalizeTaggedTrackpoints<int>(
+      rawPoints,
+      diagnostics: diagnostics,
+      zeroHrCount: zeroHrCount,
+      unsupportedExtensionCount: unsupportedExtensionCount,
+    );
 
-    // Check and normalize chronological order.
-    var outOfOrderCount = 0;
-    for (var i = 1; i < rawPoints.length; i++) {
-      if (rawPoints[i].timestamp.isBefore(rawPoints[i - 1].timestamp)) {
-        outOfOrderCount++;
-      }
-    }
+    final hasTrackDistances = trackTotalDistances.any((d) => d != null);
+    final finalPoints = hasTrackDistances
+        ? _distributePerTrackDistances(normalizedEntries, trackTotalDistances)
+        : [for (final entry in normalizedEntries) entry.point];
 
-    final indexed = rawPoints.asMap().entries.toList();
-    if (outOfOrderCount > 0) {
-      indexed.sort((a, b) {
-        final cmp = a.value.timestamp.compareTo(b.value.timestamp);
-        return cmp != 0 ? cmp : a.key.compareTo(b.key);
-      });
-      diagnostics.add(
-        Diagnostic(
-          code: DiagnosticCode.outOfOrderTrackpointsSorted,
-          severity: DiagnosticSeverity.warning,
-          message:
-              'Sorted out-of-order trackpoints chronologically ($outOfOrderCount timestamp inversion${outOfOrderCount == 1 ? '' : 's'}).',
-          count: outOfOrderCount,
-        ),
-      );
-    }
-
-    // Deduplicate adjacent identical timestamps, preferring later non-null values.
-    final normalizedPoints = <Trackpoint>[];
-    var duplicateCount = 0;
-    for (final entry in indexed) {
-      final pt = entry.value;
-      if (normalizedPoints.isNotEmpty &&
-          normalizedPoints.last.timestamp == pt.timestamp) {
-        duplicateCount++;
-        final prev = normalizedPoints.removeLast();
-        normalizedPoints.add(_mergeDuplicateTrackpoints(prev, pt));
-      } else {
-        normalizedPoints.add(pt);
-      }
-    }
-
-    if (duplicateCount > 0) {
-      diagnostics.add(
-        Diagnostic(
-          code: DiagnosticCode.duplicateTimestampsNormalized,
-          severity: DiagnosticSeverity.warning,
-          message:
-              'Merged $duplicateCount duplicate timestamp${duplicateCount == 1 ? '' : 's'}.',
-          count: duplicateCount,
-        ),
-      );
-    }
-
-    if (zeroHrCount > 0) {
-      diagnostics.add(
-        Diagnostic(
-          code: DiagnosticCode.zeroHeartRateDropped,
-          severity: DiagnosticSeverity.info,
-          message:
-              'Cleared $zeroHrCount zero-bpm heart rate dropout${zeroHrCount == 1 ? '' : 's'}.',
-          count: zeroHrCount,
-        ),
-      );
-    }
-
-    if (unsupportedExtensionCount > 0) {
-      diagnostics.add(
-        Diagnostic(
-          code: DiagnosticCode.unsupportedExtensionsDropped,
-          severity: DiagnosticSeverity.info,
-          message:
-              'Ignored unsupported vendor extensions on $unsupportedExtensionCount trackpoint${unsupportedExtensionCount == 1 ? '' : 's'}; they will not be included on export.',
-          count: unsupportedExtensionCount,
-        ),
-      );
-    }
-
-    final channels = <Channel>{};
-    for (final pt in normalizedPoints) {
-      if (pt.latitude != null && pt.longitude != null) {
-        channels.add(Channel.gps);
-      }
-      if (pt.elevationMeters != null) channels.add(Channel.elevation);
-      if (pt.heartRateBpm != null) channels.add(Channel.heartRate);
-      if (pt.cadenceRpm != null) channels.add(Channel.cadence);
-      if (pt.powerWatts != null) channels.add(Channel.power);
-    }
+    final channels = XmlTrackCodecHelpers.detectAvailableChannels(finalPoints);
 
     final activity = Activity(
       title: rawTitle,
       description: rawDesc,
       sportType: sportType,
-      trackpoints: normalizedPoints,
+      trackpoints: finalPoints,
       laps: [
         Lap(
-          startTime: normalizedPoints.first.timestamp,
-          endTime: normalizedPoints.last.timestamp,
+          startTime: finalPoints.first.timestamp,
+          endTime: finalPoints.last.timestamp,
+          distanceMeters: finalPoints.last.cumulativeDistanceMeters,
         ),
       ],
       availableChannels: channels,
+      deviceInfo: deviceInfo,
     );
 
     return ParseResult(
@@ -245,20 +176,53 @@ class GpxCodec {
     );
   }
 
-  static Trackpoint _mergeDuplicateTrackpoints(Trackpoint prev, Trackpoint next) {
-    return Trackpoint(
-      timestamp: next.timestamp,
-      latitude: next.latitude ?? prev.latitude,
-      longitude: next.longitude ?? prev.longitude,
-      elevationMeters: next.elevationMeters ?? prev.elevationMeters,
-      cumulativeDistanceMeters:
-          next.cumulativeDistanceMeters ?? prev.cumulativeDistanceMeters,
-      heartRateBpm: next.heartRateBpm ?? prev.heartRateBpm,
-      cadenceRpm: next.cadenceRpm ?? prev.cadenceRpm,
-      powerWatts: next.powerWatts ?? prev.powerWatts,
-    );
+  static double? _extractTrackTotalDistance(XmlElement trk) {
+    final trkExt = XmlTrackCodecHelpers.firstChildByLocalName(trk, 'extensions');
+    if (trkExt == null) return null;
+    for (final node in trkExt.descendants.whereType<XmlElement>()) {
+      if (node.localName.toLowerCase() == 'totaldistance') {
+        final dist = double.tryParse(node.innerText.trim());
+        if (dist != null && dist.isFinite && dist > 0) {
+          return dist;
+        }
+      }
+    }
+    return null;
   }
 
+  static List<Trackpoint> _distributePerTrackDistances(
+    List<({int tag, Trackpoint point})> entries,
+    List<double?> trackTotalDistances,
+  ) {
+    final result = <Trackpoint>[];
+    final usedTracks = <int>{};
+    var runningDist = 0.0;
+    Trackpoint? prevPoint;
+    var i = 0;
+
+    while (i < entries.length) {
+      final trackIndex = entries[i].tag;
+      final groupPoints = <Trackpoint>[];
+      while (i < entries.length && entries[i].tag == trackIndex) {
+        groupPoints.add(entries[i].point);
+        i++;
+      }
+
+      final span =
+          usedTracks.add(trackIndex) ? trackTotalDistances[trackIndex] : null;
+      final scaled = SummaryCalculator.distributeDistanceRange(
+        groupPoints,
+        spanMeters: span,
+        startDistanceMeters: runningDist,
+        precedingPoint: prevPoint,
+      );
+      result.addAll(scaled);
+      runningDist = scaled.last.cumulativeDistanceMeters ?? runningDist;
+      prevPoint = groupPoints.last;
+    }
+
+    return result;
+  }
   static ExportResult export(Activity activity, ActivityEdit edit) {
     if (edit.strippedChannels.contains(StrippableChannel.gps)) {
       throw StateError(
@@ -272,13 +236,18 @@ class GpxCodec {
       );
     }
 
+    final creator =
+        (updated.deviceInfo != null && updated.deviceInfo!.trim().isNotEmpty)
+            ? updated.deviceInfo!.trim()
+            : 'GPX Lab';
+
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'gpx',
       attributes: {
         'version': '1.1',
-        'creator': 'Sync-It',
+        'creator': creator,
         'xmlns': _gpxNamespace,
         'xmlns:gpxtpx': _tpxNamespace,
       },
@@ -321,22 +290,39 @@ class GpxCodec {
                   'time',
                   nest: pt.timestamp.toUtc().toIso8601String(),
                 );
-                if (pt.heartRateBpm != null || pt.cadenceRpm != null) {
+                final hasTpx = pt.heartRateBpm != null ||
+                    pt.cadenceRpm != null ||
+                    pt.temperatureCelsius != null;
+                if (hasTpx || pt.powerWatts != null) {
                   builder.element('extensions', nest: () {
-                    builder.element('gpxtpx:TrackPointExtension', nest: () {
-                      if (pt.heartRateBpm != null) {
-                        builder.element(
-                          'gpxtpx:hr',
-                          nest: pt.heartRateBpm.toString(),
-                        );
-                      }
-                      if (pt.cadenceRpm != null) {
-                        builder.element(
-                          'gpxtpx:cad',
-                          nest: pt.cadenceRpm.toString(),
-                        );
-                      }
-                    });
+                    if (hasTpx) {
+                      builder.element('gpxtpx:TrackPointExtension', nest: () {
+                        if (pt.heartRateBpm != null) {
+                          builder.element(
+                            'gpxtpx:hr',
+                            nest: pt.heartRateBpm.toString(),
+                          );
+                        }
+                        if (pt.cadenceRpm != null) {
+                          builder.element(
+                            'gpxtpx:cad',
+                            nest: pt.cadenceRpm.toString(),
+                          );
+                        }
+                        if (pt.temperatureCelsius != null) {
+                          builder.element(
+                            'gpxtpx:atemp',
+                            nest: pt.temperatureCelsius.toString(),
+                          );
+                        }
+                      });
+                    }
+                    if (pt.powerWatts != null) {
+                      builder.element(
+                        'power',
+                        nest: pt.powerWatts.toString(),
+                      );
+                    }
                   });
                 }
               });
@@ -357,12 +343,14 @@ class GpxCodec {
   }
 
   static _TrackpointExtensionData _extractExtensions(XmlElement trkpt) {
-    final extensions = _firstChildByLocalName(trkpt, 'extensions');
+    final extensions =
+        XmlTrackCodecHelpers.firstChildByLocalName(trkpt, 'extensions');
     if (extensions == null) return const _TrackpointExtensionData();
 
     int? hr;
     int? cad;
     int? power;
+    int? temperature;
     var droppedZeroHr = false;
     var hasUnsupported = false;
 
@@ -372,7 +360,7 @@ class GpxCodec {
         hasUnsupported = true;
         continue;
       }
-      final value = int.tryParse(node.innerText.trim());
+      final value = XmlTrackCodecHelpers.parseRoundedInt(node.innerText);
       if (value == null) continue;
       if (name == 'hr' || name == 'heartrate') {
         if (value <= 0) {
@@ -384,6 +372,8 @@ class GpxCodec {
         cad ??= value;
       } else if (name == 'power' || name == 'watts') {
         power ??= value;
+      } else if (name == 'atemp' || name == 'temp' || name == 'temperature') {
+        temperature ??= value;
       }
     }
 
@@ -391,36 +381,10 @@ class GpxCodec {
       heartRate: hr,
       cadence: cad,
       power: power,
+      temperature: temperature,
       droppedZeroHr: droppedZeroHr,
       hasUnsupportedExtensions: hasUnsupported,
     );
-  }
-
-  static XmlElement? _firstChildByLocalName(XmlElement parent, String name) {
-    for (final child in parent.childElements) {
-      if (child.localName == name) return child;
-    }
-    return null;
-  }
-
-  static Iterable<XmlElement> _childrenByLocalName(
-    XmlElement parent,
-    String name,
-  ) {
-    return parent.childElements.where((c) => c.localName == name);
-  }
-
-  static String? _childText(XmlElement parent, String localName) {
-    final child = _firstChildByLocalName(parent, localName);
-    if (child == null) return null;
-    final text = child.innerText.trim();
-    return text.isEmpty ? null : text;
-  }
-
-  static String _fallbackTitle(String? fileName) {
-    if (fileName == null || fileName.trim().isEmpty) return 'Untitled Activity';
-    final dot = fileName.lastIndexOf('.');
-    return dot > 0 ? fileName.substring(0, dot) : fileName;
   }
 }
 
@@ -429,6 +393,7 @@ class _TrackpointExtensionData {
     this.heartRate,
     this.cadence,
     this.power,
+    this.temperature,
     this.droppedZeroHr = false,
     this.hasUnsupportedExtensions = false,
   });
@@ -436,6 +401,7 @@ class _TrackpointExtensionData {
   final int? heartRate;
   final int? cadence;
   final int? power;
+  final int? temperature;
   final bool droppedZeroHr;
   final bool hasUnsupportedExtensions;
 }

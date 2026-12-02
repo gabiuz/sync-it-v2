@@ -8,6 +8,28 @@ import 'lap_table_card.dart';
 import 'route_map_card.dart';
 import 'settings_sheet.dart';
 
+/// Snapshot of the active Workbench edits and metrics reported back to the
+/// app shell for in-place [RecentSession] persistence.
+class WorkbenchSessionSnapshot {
+  const WorkbenchSessionSnapshot({
+    required this.title,
+    required this.sportType,
+    required this.distanceMeters,
+    required this.duration,
+    required this.edit,
+    this.blendConfig,
+    this.stitchConfig,
+  });
+
+  final String title;
+  final SportType sportType;
+  final double distanceMeters;
+  final Duration duration;
+  final ActivityEdit edit;
+  final BlendConfiguration? blendConfig;
+  final StitchConfiguration? stitchConfig;
+}
+
 class WorkbenchScreen extends StatefulWidget {
   const WorkbenchScreen({
     super.key,
@@ -15,6 +37,10 @@ class WorkbenchScreen extends StatefulWidget {
     required this.sourceFileName,
     required this.platformIoPort,
     required this.onClose,
+    this.initialEdit,
+    this.onSessionEdited,
+    this.onActivityEnriched,
+    this.onSessionExported,
     this.blendSources,
     this.initialBlendConfig,
     this.stitchSources,
@@ -30,6 +56,14 @@ class WorkbenchScreen extends StatefulWidget {
   final String sourceFileName;
   final PlatformIoPort platformIoPort;
   final VoidCallback onClose;
+  final ActivityEdit? initialEdit;
+  final ValueChanged<WorkbenchSessionSnapshot>? onSessionEdited;
+  final Future<void> Function(
+    Activity enrichedActivity,
+    WorkbenchSessionSnapshot snapshot,
+  )? onActivityEnriched;
+  final void Function(WorkbenchSessionSnapshot snapshot, ExportFormat format)?
+      onSessionExported;
   final List<BlendSource>? blendSources;
   final BlendConfiguration? initialBlendConfig;
   final List<StitchSource>? stitchSources;
@@ -54,13 +88,22 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   late TextEditingController _descriptionController;
   late TextEditingController _fileNameController;
   late TextEditingController _distanceOverrideController;
+  late TextEditingController _caloriesController;
+  late TextEditingController _deviceInfoController;
   bool _hasCustomFileName = false;
+  bool _hasCustomCalories = false;
+  bool _hasCustomDeviceInfo = false;
+  late String _lastNotifiedTitle;
+  late String _lastNotifiedDescription;
   late SportType _sportType;
   double? _distanceOverrideMeters;
   ExportFormat _exportFormat = ExportFormat.fit;
   final Set<StrippableChannel> _strippedChannels = <StrippableChannel>{};
   bool _isExporting = false;
   String? _exportStatusMessage;
+  bool _isPullingHealthBiometrics = false;
+  String? _healthEnrichmentStatusMessage;
+  bool _healthEnrichmentStatusIsError = false;
   bool _titleCopied = false;
   bool _descriptionCopied = false;
   ActivityDisplayGeometry? _displayGeometry;
@@ -74,12 +117,61 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     _stitchParts = widget.initialStitchParts;
     _stitchConfig = widget.initialStitchConfig;
     final activity = _activeResult.activity;
-    _titleController = TextEditingController(text: activity.title);
-    _descriptionController = TextEditingController(text: activity.description);
-    _sportType = activity.sportType;
+    final initialEdit = widget.initialEdit;
+    _titleController = TextEditingController(
+      text: initialEdit?.title ?? activity.title,
+    );
+    _descriptionController = TextEditingController(
+      text: initialEdit?.description ?? activity.description,
+    );
+    _sportType = initialEdit?.sportType ?? activity.sportType;
+    _distanceOverrideMeters = initialEdit?.distanceOverrideMeters;
+    _distanceOverrideController = TextEditingController(
+      text: _distanceOverrideMeters != null
+          ? formatDistanceInput(
+              _distanceOverrideMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+
+    if (initialEdit?.clearCalories == true) {
+      _hasCustomCalories = true;
+      _caloriesController = TextEditingController();
+    } else if (initialEdit?.caloriesOverride != null) {
+      _hasCustomCalories = true;
+      _caloriesController = TextEditingController(
+        text: initialEdit!.caloriesOverride.toString(),
+      );
+    } else {
+      _caloriesController = TextEditingController(
+        text: activity.calories?.toString() ?? '',
+      );
+    }
+
+    if (initialEdit?.clearDeviceInfo == true) {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoController = TextEditingController();
+    } else if (initialEdit?.deviceInfoOverride != null) {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoController = TextEditingController(
+        text: initialEdit!.deviceInfoOverride!,
+      );
+    } else {
+      _deviceInfoController = TextEditingController(
+        text: activity.deviceInfo ?? '',
+      );
+    }
+
+    if (initialEdit != null && initialEdit.strippedChannels.isNotEmpty) {
+      _strippedChannels.addAll(initialEdit.strippedChannels);
+    }
+
     _fileNameController = TextEditingController(text: _smartDefaultFileName);
-    _distanceOverrideController = TextEditingController();
+    _lastNotifiedTitle = _titleController.text;
+    _lastNotifiedDescription = _descriptionController.text;
     _titleController.addListener(_onTitleChanged);
+    _descriptionController.addListener(_onDescriptionChanged);
     _loadVisualInspectorData();
   }
 
@@ -96,8 +188,224 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onTitleChanged() {
+    if (_titleController.text == _lastNotifiedTitle) return;
+    _lastNotifiedTitle = _titleController.text;
     if (!_hasCustomFileName) {
       _fileNameController.text = _smartDefaultFileName;
+    }
+    _notifySessionEdited();
+  }
+
+  void _onDescriptionChanged() {
+    if (_descriptionController.text == _lastNotifiedDescription) return;
+    _lastNotifiedDescription = _descriptionController.text;
+    _notifySessionEdited();
+  }
+
+  WorkbenchSessionSnapshot _buildSessionSnapshot() {
+    final edit = _currentEdit;
+    final persistedEdit = ActivityEdit(
+      title: edit.title,
+      description: edit.description,
+      sportType: edit.sportType,
+      distanceOverrideMeters: edit.distanceOverrideMeters,
+      caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
+      clearCalories: _hasCustomCalories ? edit.clearCalories : false,
+      deviceInfoOverride:
+          _hasCustomDeviceInfo ? edit.deviceInfoOverride : null,
+      clearDeviceInfo: _hasCustomDeviceInfo ? edit.clearDeviceInfo : false,
+      strippedChannels: edit.strippedChannels,
+    );
+    final diagnostics = CoreEngine.analyzeDistance(
+      _activeResult.activity,
+      isImperial: false,
+      distanceOverrideMeters: _distanceOverrideMeters,
+    );
+    return WorkbenchSessionSnapshot(
+      title: edit.title ?? _activeResult.activity.title,
+      sportType: _sportType,
+      distanceMeters: diagnostics.effectiveDistanceMeters,
+      duration: _activeResult.summary.duration,
+      edit: persistedEdit,
+      blendConfig: _blendConfig,
+      stitchConfig: _stitchConfig,
+    );
+  }
+
+  void _notifySessionEdited() {
+    widget.onSessionEdited?.call(_buildSessionSnapshot());
+  }
+
+  List<String> get _missingBiometricLabels {
+    if (widget.blendSources != null || widget.stitchSources != null) {
+      return const [];
+    }
+    final activity = _activeResult.activity;
+    if (activity.trackpoints.isEmpty) return const [];
+    final missing = <String>[];
+    if (!activity.availableChannels.contains(Channel.heartRate)) {
+      missing.add('Heart Rate');
+    }
+    if (!activity.availableChannels.contains(Channel.cadence)) {
+      missing.add('Cadence');
+    }
+    if (activity.calories == null && !_hasCustomCalories) {
+      missing.add('Calories');
+    }
+    return missing;
+  }
+
+  bool get _canPullHealthBiometrics => _missingBiometricLabels.isNotEmpty;
+
+  static String _formatPulledBiometricsSummary(
+    Set<Channel> addedChannels,
+    bool addedCalories,
+  ) {
+    final items = <String>[
+      if (addedChannels.contains(Channel.heartRate)) 'Heart Rate',
+      if (addedChannels.contains(Channel.cadence)) 'Cadence',
+      if (addedCalories) 'Calories',
+    ];
+    if (items.isEmpty) {
+      return 'No matching Health biometrics found for this Activity\'s timeframe.';
+    }
+    if (items.length == 1) {
+      return 'Pulled ${items.first} from Health.';
+    }
+    if (items.length == 2) {
+      return 'Pulled ${items[0]} and ${items[1]} from Health.';
+    }
+    return 'Pulled ${items[0]}, ${items[1]}, and ${items[2]} from Health.';
+  }
+
+  void _setHealthEnrichmentStatus(String message, {required bool isError}) {
+    setState(() {
+      _isPullingHealthBiometrics = false;
+      _healthEnrichmentStatusMessage = message;
+      _healthEnrichmentStatusIsError = isError;
+    });
+  }
+
+  Future<void> _pullBiometricsFromHealth() async {
+    final activity = _activeResult.activity;
+    if (_isPullingHealthBiometrics || activity.trackpoints.isEmpty) return;
+
+    setState(() {
+      _isPullingHealthBiometrics = true;
+      _healthEnrichmentStatusMessage = null;
+      _healthEnrichmentStatusIsError = false;
+    });
+
+    try {
+      final availability =
+          await widget.platformIoPort.checkHealthAvailability();
+      if (!mounted) return;
+      if (availability == HealthPlatformAvailability.unavailable) {
+        _setHealthEnrichmentStatus(
+          'On-device Health storage (Health Connect / Apple Health) is not available on this device.',
+          isError: true,
+        );
+        return;
+      }
+      if (availability == HealthPlatformAvailability.updateRequired) {
+        _setHealthEnrichmentStatus(
+          'Health Connect requires an update before biometrics can be read.',
+          isError: true,
+        );
+        return;
+      }
+
+      final permission =
+          await widget.platformIoPort.requestHealthBiometricsPermissions();
+      if (!mounted) return;
+      if (permission == HealthPermissionStatus.denied) {
+        _setHealthEnrichmentStatus(
+          'Health permission was denied. Grant read access to pull biometrics from Health.',
+          isError: true,
+        );
+        return;
+      }
+      if (permission == HealthPermissionStatus.unavailable) {
+        _setHealthEnrichmentStatus(
+          'On-device Health storage is unavailable.',
+          isError: true,
+        );
+        return;
+      }
+
+      var startTime = activity.trackpoints.first.timestamp.toUtc();
+      var endTime = activity.trackpoints.last.timestamp.toUtc();
+      if (endTime.isBefore(startTime)) {
+        final tmp = startTime;
+        startTime = endTime;
+        endTime = tmp;
+      }
+
+      final rawPayload = await widget.platformIoPort.readHealthBiometrics(
+        startTime: startTime,
+        endTime: endTime,
+      );
+      if (!mounted) return;
+
+      // Never overwrite user-edited or explicitly cleared Calories in the
+      // enriched Activity or cached Recent Session snapshot.
+      final payload = _hasCustomCalories
+          ? HealthBiometricsPayload(
+              startTime: rawPayload.startTime,
+              endTime: rawPayload.endTime,
+              heartRateSamples: rawPayload.heartRateSamples,
+              cadenceSamples: rawPayload.cadenceSamples,
+              stepIntervals: rawPayload.stepIntervals,
+            )
+          : rawPayload;
+
+      final enrichment = activity.trackpoints.length <= 2000
+          ? CoreEngine.enrichWithHealthBiometrics(
+              activity,
+              payload,
+              baseDiagnostics: _activeResult.diagnostics,
+            )
+          : await CoreEngine.enrichWithHealthBiometricsInIsolate(
+              activity,
+              payload,
+              baseDiagnostics: _activeResult.diagnostics,
+            );
+      if (!mounted) return;
+
+      if (!enrichment.hasChanges) {
+        _setHealthEnrichmentStatus(
+          'No matching Health biometrics found for this Activity\'s timeframe.',
+          isError: false,
+        );
+        return;
+      }
+
+      await _applyRecomputedResult(enrichment.parseResult);
+      if (!mounted) return;
+
+      _setHealthEnrichmentStatus(
+        _formatPulledBiometricsSummary(
+          enrichment.addedChannels,
+          enrichment.addedCalories,
+        ),
+        isError: false,
+      );
+
+      final snapshot = _buildSessionSnapshot();
+      if (widget.onActivityEnriched != null) {
+        await widget.onActivityEnriched!(
+          enrichment.parseResult.activity,
+          snapshot,
+        );
+      } else {
+        widget.onSessionEdited?.call(snapshot);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _setHealthEnrichmentStatus(
+        'Could not pull biometrics from Health: $e',
+        isError: true,
+      );
     }
   }
 
@@ -142,6 +450,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       if (!_hasCustomFileName) {
         _fileNameController.text = _smartDefaultFileName;
       }
+      if (!_hasCustomCalories) {
+        _caloriesController.text =
+            nextResult.activity.calories?.toString() ?? '';
+      }
+      if (!_hasCustomDeviceInfo) {
+        _deviceInfoController.text = nextResult.activity.deviceInfo ?? '';
+      }
     });
   }
 
@@ -155,6 +470,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     );
     if (!mounted) return;
     await _applyRecomputedResult(blended, syncSportType: true);
+    _notifySessionEdited();
   }
 
   Future<void> _updateStitchConfig(StitchConfiguration nextConfig) async {
@@ -170,6 +486,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       stitched.asParseResult,
       nextStitchParts: stitched.parts,
     );
+    _notifySessionEdited();
   }
 
   void _onBaseTimelineChanged(String? newBaseId) {
@@ -223,22 +540,91 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   @override
   void dispose() {
     _titleController.removeListener(_onTitleChanged);
+    _descriptionController.removeListener(_onDescriptionChanged);
     _titleController.dispose();
     _descriptionController.dispose();
     _fileNameController.dispose();
     _distanceOverrideController.dispose();
+    _caloriesController.dispose();
+    _deviceInfoController.dispose();
     super.dispose();
   }
 
-  ActivityEdit get _currentEdit => ActivityEdit(
-        title: _titleController.text.trim().isEmpty
-            ? _activeResult.activity.title
-            : _titleController.text.trim(),
-        description: _descriptionController.text.trim(),
-        sportType: _sportType,
-        distanceOverrideMeters: _distanceOverrideMeters,
-        strippedChannels: Set.unmodifiable(_strippedChannels),
-      );
+  bool get _isDeviceInfoCleared {
+    final hadDeviceInfo =
+        (_activeResult.activity.deviceInfo ?? '').trim().isNotEmpty;
+    return hadDeviceInfo && _deviceInfoController.text.trim().isEmpty;
+  }
+
+  static int? _parseNonNegativeCalories(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    return (asInt != null && asInt >= 0) ? asInt : null;
+  }
+
+  String? get _caloriesErrorText {
+    final raw = _caloriesController.text.trim();
+    if (raw.isEmpty) return null;
+    return _parseNonNegativeCalories(raw) == null
+        ? 'Enter a whole number (0 or greater)'
+        : null;
+  }
+
+  bool get _hasInvalidCalories => _caloriesErrorText != null;
+
+  ActivityEdit get _currentEdit {
+    final rawCaloriesText = _caloriesController.text.trim();
+    final parsedCalories = _parseNonNegativeCalories(rawCaloriesText);
+    final clearCalories = rawCaloriesText.isEmpty &&
+        (_activeResult.activity.calories != null || _hasCustomCalories);
+    final rawDeviceInfoText = _deviceInfoController.text.trim();
+
+    return ActivityEdit(
+      title: _titleController.text.trim().isEmpty
+          ? _activeResult.activity.title
+          : _titleController.text.trim(),
+      description: _descriptionController.text.trim(),
+      sportType: _sportType,
+      distanceOverrideMeters: _distanceOverrideMeters,
+      caloriesOverride: parsedCalories,
+      clearCalories: clearCalories,
+      deviceInfoOverride:
+          rawDeviceInfoText.isNotEmpty ? rawDeviceInfoText : null,
+      clearDeviceInfo: _isDeviceInfoCleared,
+      strippedChannels: Set.unmodifiable(_strippedChannels),
+    );
+  }
+
+  void _onCaloriesChanged(String value) {
+    setState(() {
+      _hasCustomCalories = true;
+    });
+    _notifySessionEdited();
+  }
+
+  void _clearCalories() {
+    setState(() {
+      _hasCustomCalories = true;
+      _caloriesController.clear();
+    });
+    _notifySessionEdited();
+  }
+
+  void _onDeviceInfoChanged(String value) {
+    setState(() {
+      _hasCustomDeviceInfo = true;
+    });
+    _notifySessionEdited();
+  }
+
+  void _clearDeviceInfo() {
+    setState(() {
+      _hasCustomDeviceInfo = true;
+      _deviceInfoController.clear();
+    });
+    _notifySessionEdited();
+  }
 
   void _toggleStrippableChannel(StrippableChannel channel, bool keep) {
     setState(() {
@@ -248,9 +634,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _strippedChannels.add(channel);
       }
     });
+    _notifySessionEdited();
   }
 
-  void _applyNudgeDistanceOverride(double targetMeters) {
+  void _setDistanceOverride(double targetMeters) {
     setState(() {
       _distanceOverrideMeters = targetMeters;
       _distanceOverrideController.text = formatDistanceInput(
@@ -258,6 +645,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         units: widget.unitSystem,
       );
     });
+    _notifySessionEdited();
   }
 
   void _onDistanceOverrideChanged(String raw) {
@@ -267,6 +655,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         units: widget.unitSystem,
       );
     });
+    _notifySessionEdited();
   }
 
   void _clearDistanceOverride() {
@@ -274,6 +663,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _distanceOverrideMeters = null;
       _distanceOverrideController.clear();
     });
+    _notifySessionEdited();
   }
 
   String get _smartDefaultFileName => buildSmartExportFileName(
@@ -295,13 +685,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           _activeResult.activity,
           _currentEdit,
         );
+      case ExportFormat.tcx:
+        return CoreEngine.exportTcxInIsolate(
+          _activeResult.activity,
+          _currentEdit,
+        );
       case ExportFormat.gpx:
         return CoreEngine.exportGpxInIsolate(
           _activeResult.activity,
           _currentEdit,
         );
-      case ExportFormat.tcx:
-        return CoreEngine.exportTcxInIsolate(
+      case ExportFormat.kml:
+        return CoreEngine.exportKmlInIsolate(
           _activeResult.activity,
           _currentEdit,
         );
@@ -321,6 +716,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         bytes: result.bytes,
       );
       if (!mounted) return;
+      if (saved) {
+        widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
+      }
       setState(() {
         _exportStatusMessage = saved
             ? 'Export File saved as $fileName.'
@@ -346,6 +744,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         bytes: result.bytes,
       );
       if (!mounted) return;
+      widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
       setState(() {
         _exportStatusMessage = 'Shared $fileName.';
       });
@@ -395,26 +794,33 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             _distanceOverrideMeters,
           )
         : _activeResult.activity;
-    final effectiveSummary = _distanceOverrideMeters != null
-        ? ActivitySummary(
-            trackpointCount: _activeResult.summary.trackpointCount,
-            startTime: _activeResult.summary.startTime,
-            endTime: _activeResult.summary.endTime,
-            duration: _activeResult.summary.duration,
-            gpsDistanceMeters: _distanceOverrideMeters!,
-            elevationGainMeters: _activeResult.summary.elevationGainMeters,
-            avgHeartRateBpm: _activeResult.summary.avgHeartRateBpm,
-            maxHeartRateBpm: _activeResult.summary.maxHeartRateBpm,
-            avgPaceSecondsPerKm: _distanceOverrideMeters! > 0 &&
-                    _activeResult.summary.duration.inMilliseconds > 0
-                ? (_activeResult.summary.duration.inMilliseconds / 1000.0) /
-                    (_distanceOverrideMeters! / 1000.0)
-                : _activeResult.summary.avgPaceSecondsPerKm,
-            calories: _activeResult.summary.calories,
-            deviceInfo: _activeResult.summary.deviceInfo,
-            lapCount: _activeResult.summary.lapCount,
-          )
-        : _activeResult.summary;
+    final edit = _currentEdit;
+    final effectiveCalories = (edit.clearCalories || _hasInvalidCalories)
+        ? null
+        : (edit.caloriesOverride ?? _activeResult.summary.calories);
+    final effectiveDeviceInfo = edit.clearDeviceInfo
+        ? null
+        : (edit.deviceInfoOverride ?? _activeResult.summary.deviceInfo);
+    final effectiveSummary = ActivitySummary(
+      trackpointCount: _activeResult.summary.trackpointCount,
+      startTime: _activeResult.summary.startTime,
+      endTime: _activeResult.summary.endTime,
+      duration: _activeResult.summary.duration,
+      gpsDistanceMeters:
+          _distanceOverrideMeters ?? _activeResult.summary.gpsDistanceMeters,
+      elevationGainMeters: _activeResult.summary.elevationGainMeters,
+      avgHeartRateBpm: _activeResult.summary.avgHeartRateBpm,
+      maxHeartRateBpm: _activeResult.summary.maxHeartRateBpm,
+      avgPaceSecondsPerKm: _distanceOverrideMeters != null &&
+              _distanceOverrideMeters! > 0 &&
+              _activeResult.summary.duration.inMilliseconds > 0
+          ? (_activeResult.summary.duration.inMilliseconds / 1000.0) /
+              (_distanceOverrideMeters! / 1000.0)
+          : _activeResult.summary.avgPaceSecondsPerKm,
+      calories: effectiveCalories,
+      deviceInfo: effectiveDeviceInfo,
+      lapCount: _activeResult.summary.lapCount,
+    );
     final distanceDiagnostics = CoreEngine.analyzeDistance(
       _activeResult.activity,
       isImperial: widget.unitSystem == UnitSystem.imperial,
@@ -458,13 +864,19 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   summary: effectiveSummary,
                   distanceDiagnostics: distanceDiagnostics,
                   distanceOverrideMeters: _distanceOverrideMeters,
-                  onApplyNudge: _applyNudgeDistanceOverride,
+                  onSetDistanceOverride: _setDistanceOverride,
+                  onClearDistanceOverride: _clearDistanceOverride,
                   sourceFileName: widget.sourceFileName,
                   currentTitle: _currentEdit.title ?? _activeResult.activity.title,
                   currentSportType: _sportType,
                   displayGeometry: _displayGeometry,
                   isMapTilesAvailable: _isMapTilesAvailable,
                   unitSystem: widget.unitSystem,
+                  missingBiometricLabels: _missingBiometricLabels,
+                  isPullingHealthBiometrics: _isPullingHealthBiometrics,
+                  healthEnrichmentStatusMessage: _healthEnrichmentStatusMessage,
+                  healthEnrichmentStatusIsError: _healthEnrichmentStatusIsError,
+                  onPullHealthBiometrics: _pullBiometricsFromHealth,
                 ),
                 _EditTab(
                   titleController: _titleController,
@@ -474,6 +886,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   unitSystem: widget.unitSystem,
                   onDistanceOverrideChanged: _onDistanceOverrideChanged,
                   onClearDistanceOverride: _clearDistanceOverride,
+                  caloriesController: _caloriesController,
+                  caloriesErrorText: _caloriesErrorText,
+                  onCaloriesChanged: _onCaloriesChanged,
+                  onClearCalories: _clearCalories,
+                  deviceInfoController: _deviceInfoController,
+                  isDeviceInfoCleared: _isDeviceInfoCleared,
+                  onDeviceInfoChanged: _onDeviceInfoChanged,
+                  onClearDeviceInfo: _clearDeviceInfo,
                   sportType: _sportType,
                   activity: _activeResult.activity,
                   strippedChannels: _strippedChannels,
@@ -481,8 +901,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   onSportChanged: (sport) {
                     if (sport != null) {
                       setState(() => _sportType = sport);
+                      _notifySessionEdited();
                     }
                   },
+                  canPullHealthBiometrics: _canPullHealthBiometrics,
+                  isPullingHealthBiometrics: _isPullingHealthBiometrics,
+                  healthEnrichmentStatusMessage: _healthEnrichmentStatusMessage,
+                  healthEnrichmentStatusIsError: _healthEnrichmentStatusIsError,
+                  onPullHealthBiometrics: _pullBiometricsFromHealth,
                   blendSources: widget.blendSources,
                   blendConfig: _blendConfig,
                   onBaseTimelineChanged: _onBaseTimelineChanged,
@@ -499,6 +925,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                 _ExportTab(
                   exportFormat: _exportFormat,
                   hasDistanceOverride: _distanceOverrideMeters != null,
+                  hasInvalidCalories: _hasInvalidCalories,
                   exportWarnings: CoreEngine.analyzeExportWarnings(
                     _activeResult.activity,
                     _currentEdit,
@@ -608,26 +1035,38 @@ class _OverviewTab extends StatelessWidget {
     required this.summary,
     required this.distanceDiagnostics,
     required this.distanceOverrideMeters,
-    required this.onApplyNudge,
+    required this.onSetDistanceOverride,
+    required this.onClearDistanceOverride,
     required this.sourceFileName,
     required this.currentTitle,
     required this.currentSportType,
     required this.displayGeometry,
     required this.isMapTilesAvailable,
     required this.unitSystem,
+    required this.missingBiometricLabels,
+    required this.isPullingHealthBiometrics,
+    required this.healthEnrichmentStatusMessage,
+    required this.healthEnrichmentStatusIsError,
+    required this.onPullHealthBiometrics,
   });
 
   final Activity activity;
   final ActivitySummary summary;
   final DistanceDiagnostics distanceDiagnostics;
   final double? distanceOverrideMeters;
-  final ValueChanged<double> onApplyNudge;
+  final ValueChanged<double> onSetDistanceOverride;
+  final VoidCallback onClearDistanceOverride;
   final String sourceFileName;
   final String currentTitle;
   final SportType currentSportType;
   final ActivityDisplayGeometry? displayGeometry;
   final bool? isMapTilesAvailable;
   final UnitSystem unitSystem;
+  final List<String> missingBiometricLabels;
+  final bool isPullingHealthBiometrics;
+  final String? healthEnrichmentStatusMessage;
+  final bool healthEnrichmentStatusIsError;
+  final VoidCallback onPullHealthBiometrics;
 
   @override
   Widget build(BuildContext context) {
@@ -731,7 +1170,8 @@ class _OverviewTab extends StatelessWidget {
           diagnostics: distanceDiagnostics,
           distanceOverrideMeters: distanceOverrideMeters,
           unitSystem: unitSystem,
-          onApplyNudge: onApplyNudge,
+          onSetDistanceOverride: onSetDistanceOverride,
+          onClearDistanceOverride: onClearDistanceOverride,
         ),
         if (displayGeometry != null) ...[
           const SizedBox(height: 12),
@@ -747,7 +1187,106 @@ class _OverviewTab extends StatelessWidget {
             unitSystem: unitSystem,
           ),
         ],
+        if (missingBiometricLabels.isNotEmpty ||
+            healthEnrichmentStatusMessage != null) ...[
+          const SizedBox(height: 12),
+          _HealthBiometricsEnrichmentCard(
+            missingLabels: missingBiometricLabels,
+            isPulling: isPullingHealthBiometrics,
+            statusMessage: healthEnrichmentStatusMessage,
+            statusIsError: healthEnrichmentStatusIsError,
+            onPull: onPullHealthBiometrics,
+          ),
+        ],
       ],
+    );
+  }
+}
+
+class _HealthBiometricsEnrichmentCard extends StatelessWidget {
+  const _HealthBiometricsEnrichmentCard({
+    required this.missingLabels,
+    required this.isPulling,
+    required this.statusMessage,
+    required this.statusIsError,
+    required this.onPull,
+  });
+
+  final List<String> missingLabels;
+  final bool isPulling;
+  final String? statusMessage;
+  final bool statusIsError;
+  final VoidCallback onPull;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasMissing = missingLabels.isNotEmpty;
+
+    return Card(
+      key: const Key('overview-health-enrichment-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasMissing) ...[
+              Row(
+                children: [
+                  Icon(
+                    Icons.monitor_heart_outlined,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Missing ${missingLabels.join(', ')}',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Pull matching biometrics from on-device Health Connect / Apple Health without modifying your route or recorded distance.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                key: const Key('overview-pull-health-biometrics-button'),
+                onPressed: isPulling ? null : onPull,
+                icon: isPulling
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.favorite_outline),
+                label: Text(
+                  isPulling
+                      ? 'Pulling from Health...'
+                      : 'Pull Biometrics from Health',
+                ),
+              ),
+            ],
+            if (statusMessage != null) ...[
+              if (hasMissing) const SizedBox(height: 10),
+              Text(
+                statusMessage!,
+                key: const Key('health-enrichment-status-message'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: statusIsError
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -757,13 +1296,32 @@ class _StravaTaxCard extends StatelessWidget {
     required this.diagnostics,
     required this.distanceOverrideMeters,
     required this.unitSystem,
-    required this.onApplyNudge,
+    required this.onSetDistanceOverride,
+    required this.onClearDistanceOverride,
   });
 
   final DistanceDiagnostics diagnostics;
   final double? distanceOverrideMeters;
   final UnitSystem unitSystem;
-  final ValueChanged<double> onApplyNudge;
+  final ValueChanged<double> onSetDistanceOverride;
+  final VoidCallback onClearDistanceOverride;
+
+  Future<void> _openQuickOverrideDialog(BuildContext context) async {
+    final result = await showDialog<_QuickOverrideDialogResult>(
+      context: context,
+      builder: (_) => _QuickDistanceOverrideDialog(
+        initialMeters: distanceOverrideMeters,
+        fallbackHintMeters: diagnostics.effectiveDistanceMeters,
+        unitSystem: unitSystem,
+      ),
+    );
+    if (result == null) return;
+    if (result.cleared) {
+      onClearDistanceOverride();
+    } else if (result.meters != null) {
+      onSetDistanceOverride(result.meters!);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -784,6 +1342,20 @@ class _StravaTaxCard extends StatelessWidget {
     final taxText = diagnostics.stravaTaxMeters != null
         ? '${diagnostics.stravaTaxMeters! >= 0 ? '+' : ''}${formatPreciseDistance(diagnostics.stravaTaxMeters!, units: unitSystem)}'
         : '—';
+
+    final lacksRecordedDistance = diagnostics.recordedDistanceMeters == null;
+    final hasStravaTaxDiscrepancy =
+        diagnostics.stravaTaxMeters != null &&
+        diagnostics.stravaTaxMeters!.abs() >= 0.5;
+    final showQuickOverride =
+        lacksRecordedDistance ||
+        hasStravaTaxDiscrepancy ||
+        distanceOverrideMeters != null;
+    final reminderText = distanceOverrideMeters != null
+        ? 'Export as FIT or TCX so Strava honors your Distance Override (GPX drops distance).'
+        : lacksRecordedDistance
+            ? 'This Source File lacks recorded distance. Set a Distance Override and export as FIT or TCX so Strava honors it.'
+            : 'Recorded distance differs from raw GPS. Export as FIT or TCX so Strava honors recorded distance or any Distance Override.';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -817,6 +1389,43 @@ class _StravaTaxCard extends StatelessWidget {
                   value: formatDistance(
                     distanceOverrideMeters!,
                     units: unitSystem,
+                  ),
+                ),
+              ],
+              if (showQuickOverride) ...[
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.info_outline,
+                            size: 18,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              reminderText,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: const Key('overview-set-distance-override-button'),
+                        onPressed: () => _openQuickOverrideDialog(context),
+                        icon: const Icon(Icons.straighten),
+                        label: const Text('Set Distance Override'),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -864,7 +1473,7 @@ class _StravaTaxCard extends StatelessWidget {
                   FilledButton.tonalIcon(
                     key: const Key('nudge-distance-override-button'),
                     onPressed: () =>
-                        onApplyNudge(diagnostics.nudgeTargetMeters!),
+                        onSetDistanceOverride(diagnostics.nudgeTargetMeters!),
                     icon: const Icon(Icons.auto_fix_high),
                     label: Text(
                       'Nudge to ${diagnostics.nudgeTargetDisplayValue!.toStringAsFixed(2)} $unitSuffix',
@@ -875,6 +1484,128 @@ class _StravaTaxCard extends StatelessWidget {
             ),
           ),
         ],
+      ],
+    );
+  }
+}
+
+class _QuickOverrideDialogResult {
+  const _QuickOverrideDialogResult({this.meters, this.cleared = false});
+
+  final double? meters;
+  final bool cleared;
+}
+
+class _QuickDistanceOverrideDialog extends StatefulWidget {
+  const _QuickDistanceOverrideDialog({
+    required this.initialMeters,
+    required this.fallbackHintMeters,
+    required this.unitSystem,
+  });
+
+  final double? initialMeters;
+  final double fallbackHintMeters;
+  final UnitSystem unitSystem;
+
+  @override
+  State<_QuickDistanceOverrideDialog> createState() =>
+      _QuickDistanceOverrideDialogState();
+}
+
+class _QuickDistanceOverrideDialogState
+    extends State<_QuickDistanceOverrideDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: widget.initialMeters != null
+          ? formatDistanceInput(widget.initialMeters!, units: widget.unitSystem)
+          : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final trimmed = _controller.text.trim();
+    if (trimmed.isEmpty && widget.initialMeters != null) {
+      Navigator.of(context).pop(const _QuickOverrideDialogResult(cleared: true));
+      return;
+    }
+    final parsed = parseDistanceOverrideMeters(
+      trimmed,
+      units: widget.unitSystem,
+    );
+    if (parsed == null) {
+      setState(() {
+        _errorText =
+            'Enter a positive distance in ${distanceUnitLabel(widget.unitSystem)}.';
+      });
+      return;
+    }
+    Navigator.of(context).pop(_QuickOverrideDialogResult(meters: parsed));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unitSuffix = distanceUnitLabel(widget.unitSystem);
+    return AlertDialog(
+      key: const Key('overview-distance-override-dialog'),
+      title: const Text('Set Distance Override'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Export as FIT or TCX so Strava honors your Distance Override (GPX drops distance).',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('overview-distance-override-field'),
+            controller: _controller,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'Target Distance ($unitSuffix)',
+              hintText: formatDistanceInput(
+                widget.fallbackHintMeters,
+                units: widget.unitSystem,
+              ),
+              errorText: _errorText,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        if (widget.initialMeters != null)
+          TextButton(
+            key: const Key('overview-clear-distance-override-button'),
+            onPressed: () => Navigator.of(context).pop(
+              const _QuickOverrideDialogResult(cleared: true),
+            ),
+            child: const Text('Clear'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('overview-apply-distance-override-button'),
+          onPressed: _submit,
+          child: const Text('Apply'),
+        ),
       ],
     );
   }
@@ -1214,11 +1945,24 @@ class _EditTab extends StatelessWidget {
     required this.unitSystem,
     required this.onDistanceOverrideChanged,
     required this.onClearDistanceOverride,
+    required this.caloriesController,
+    this.caloriesErrorText,
+    required this.onCaloriesChanged,
+    required this.onClearCalories,
+    required this.deviceInfoController,
+    required this.isDeviceInfoCleared,
+    required this.onDeviceInfoChanged,
+    required this.onClearDeviceInfo,
     required this.sportType,
     required this.activity,
     required this.strippedChannels,
     required this.onToggleChannel,
     required this.onSportChanged,
+    required this.canPullHealthBiometrics,
+    required this.isPullingHealthBiometrics,
+    required this.healthEnrichmentStatusMessage,
+    required this.healthEnrichmentStatusIsError,
+    required this.onPullHealthBiometrics,
     this.blendSources,
     this.blendConfig,
     this.onBaseTimelineChanged,
@@ -1236,11 +1980,24 @@ class _EditTab extends StatelessWidget {
   final UnitSystem unitSystem;
   final ValueChanged<String> onDistanceOverrideChanged;
   final VoidCallback onClearDistanceOverride;
+  final TextEditingController caloriesController;
+  final String? caloriesErrorText;
+  final ValueChanged<String> onCaloriesChanged;
+  final VoidCallback onClearCalories;
+  final TextEditingController deviceInfoController;
+  final bool isDeviceInfoCleared;
+  final ValueChanged<String> onDeviceInfoChanged;
+  final VoidCallback onClearDeviceInfo;
   final SportType sportType;
   final Activity activity;
   final Set<StrippableChannel> strippedChannels;
   final void Function(StrippableChannel channel, bool keep) onToggleChannel;
   final ValueChanged<SportType?> onSportChanged;
+  final bool canPullHealthBiometrics;
+  final bool isPullingHealthBiometrics;
+  final String? healthEnrichmentStatusMessage;
+  final bool healthEnrichmentStatusIsError;
+  final VoidCallback onPullHealthBiometrics;
   final List<BlendSource>? blendSources;
   final BlendConfiguration? blendConfig;
   final ValueChanged<String?>? onBaseTimelineChanged;
@@ -1278,6 +2035,7 @@ class _EditTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final unitSuffix = distanceUnitLabel(unitSystem);
     return ListView(
+      key: const Key('edit-tab-list'),
       padding: const EdgeInsets.all(16),
       children: [
         if (blendSources != null &&
@@ -1359,81 +2117,234 @@ class _EditTab extends StatelessWidget {
                 : null,
           ),
         ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('edit-calories-field'),
+          controller: caloriesController,
+          onChanged: onCaloriesChanged,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'Calories (kcal)',
+            hintText: 'Leave empty to omit calories',
+            errorText: caloriesErrorText,
+            border: const OutlineInputBorder(),
+            suffixIcon: caloriesController.text.isNotEmpty
+                ? IconButton(
+                    key: const Key('clear-calories-button'),
+                    tooltip: 'Clear Calories',
+                    icon: const Icon(Icons.clear),
+                    onPressed: onClearCalories,
+                  )
+                : null,
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('edit-device-info-field'),
+          controller: deviceInfoController,
+          onChanged: onDeviceInfoChanged,
+          decoration: InputDecoration(
+            labelText: 'Device / Creator Info',
+            hintText: 'Leave empty to omit device info',
+            border: const OutlineInputBorder(),
+            suffixIcon: deviceInfoController.text.isNotEmpty
+                ? IconButton(
+                    key: const Key('clear-device-info-button'),
+                    tooltip: 'Clear Device / Creator Info',
+                    icon: const Icon(Icons.clear),
+                    onPressed: onClearDeviceInfo,
+                  )
+                : null,
+          ),
+        ),
+        if (isDeviceInfoCleared)
+          Padding(
+            key: const Key('device-info-strip-note'),
+            padding: const EdgeInsets.only(top: 8),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Clearing Device / Creator Info means target platforms such as Strava may apply automatic elevation correction or re-evaluate stats.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onTertiaryContainer,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         const SizedBox(height: 20),
         Text(
           'Channel Controls (Keep / Strip)',
           style: Theme.of(context).textTheme.titleSmall,
         ),
         const SizedBox(height: 8),
-        Card(
-          child: Column(
-            children: [
-              for (final channel in StrippableChannel.values) ...[
-                Builder(
-                  builder: (context) {
-                    final isPresent = _isChannelPresent(channel);
-                    final isKept = !strippedChannels.contains(channel);
-                    final subtitleText = !isPresent
-                        ? 'Not present in loaded Activity'
-                        : (channel == StrippableChannel.laps &&
-                                activity.laps.length > 1)
-                            ? 'Present (${activity.laps.length} Laps)'
-                            : (isKept
-                                ? 'Present — keep on export'
-                                : 'Present — stripped on export');
-                    return SwitchListTile(
-                      key: Key('channel-toggle-${channel.name}'),
-                      title: Text(channel.displayName),
-                      subtitle: Text(subtitleText),
-                      value: isPresent && isKept,
-                      onChanged: isPresent
-                          ? (keep) => onToggleChannel(channel, keep)
-                          : null,
-                    );
-                  },
-                ),
-                if (channel == StrippableChannel.deviceInfo &&
-                    strippedChannels.contains(StrippableChannel.deviceInfo))
-                  Padding(
-                    key: const Key('device-info-strip-note'),
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.tertiaryContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            Icons.info_outline,
-                            size: 18,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onTertiaryContainer,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Stripping Device / Creator Info means target platforms such as Strava may apply automatic elevation correction or re-evaluate stats.',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onTertiaryContainer,
-                                  ),
-                            ),
-                          ),
-                        ],
-                      ),
+        Builder(
+          builder: (context) {
+            final sensorAndLapChannels = StrippableChannel.values.where(
+              (c) =>
+                  c != StrippableChannel.calories &&
+                  c != StrippableChannel.deviceInfo,
+            );
+            final presentChannels = [
+              for (final ch in sensorAndLapChannels)
+                if (_isChannelPresent(ch)) ch,
+            ];
+            final absentChannels = [
+              for (final ch in sensorAndLapChannels)
+                if (ch != StrippableChannel.laps && !_isChannelPresent(ch)) ch,
+            ];
+
+            Widget buildChannelTile(StrippableChannel channel, bool isPresent) {
+              final isKept = !strippedChannels.contains(channel);
+              final subtitleText = !isPresent
+                  ? 'Not in this Source File'
+                  : (channel == StrippableChannel.laps &&
+                          activity.laps.length > 1)
+                      ? 'Present (${activity.laps.length} Laps)'
+                      : (isKept
+                          ? 'Present — keep on export'
+                          : 'Present — stripped on export');
+              return SwitchListTile(
+                key: Key('channel-toggle-${channel.name}'),
+                title: Text(channel.displayName),
+                subtitle: Text(subtitleText),
+                value: isPresent && isKept,
+                onChanged:
+                    isPresent ? (keep) => onToggleChannel(channel, keep) : null,
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (presentChannels.isNotEmpty)
+                  Card(
+                    child: Column(
+                      children: [
+                        for (final channel in presentChannels)
+                          buildChannelTile(channel, true),
+                      ],
                     ),
                   ),
+                if (absentChannels.isNotEmpty) ...[
+                  if (presentChannels.isNotEmpty) const SizedBox(height: 8),
+                  Card(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest
+                        .withValues(alpha: 0.45),
+                    child: ExpansionTile(
+                      key: const Key('absent-channels-section'),
+                      initiallyExpanded: false,
+                      title: Text(
+                        'Not in this Source File',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                      subtitle: Text(
+                        '${absentChannels.length} absent',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'These channels were not recorded in this Source File. You can pull matching biometrics from Health or add them from another Source File using Channel Blending.',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                              if (canPullHealthBiometrics) ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'absent-channels-pull-health-biometrics-button',
+                                  ),
+                                  onPressed: isPullingHealthBiometrics
+                                      ? null
+                                      : onPullHealthBiometrics,
+                                  icon: isPullingHealthBiometrics
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.favorite_outline),
+                                  label: Text(
+                                    isPullingHealthBiometrics
+                                        ? 'Pulling from Health...'
+                                        : 'Pull Biometrics from Health',
+                                  ),
+                                ),
+                              ],
+                              if (healthEnrichmentStatusMessage != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  healthEnrichmentStatusMessage!,
+                                  key: const Key(
+                                    'absent-channels-health-status-message',
+                                  ),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: healthEnrichmentStatusIsError
+                                            ? Theme.of(context)
+                                                .colorScheme
+                                                .error
+                                            : Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        for (final channel in absentChannels)
+                          buildChannelTile(channel, false),
+                      ],
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            );
+          },
         ),
       ],
     );
@@ -1444,6 +2355,7 @@ class _ExportTab extends StatelessWidget {
   const _ExportTab({
     required this.exportFormat,
     required this.hasDistanceOverride,
+    this.hasInvalidCalories = false,
     required this.exportWarnings,
     required this.fileNameController,
     required this.isExporting,
@@ -1461,6 +2373,7 @@ class _ExportTab extends StatelessWidget {
 
   final ExportFormat exportFormat;
   final bool hasDistanceOverride;
+  final bool hasInvalidCalories;
   final List<ExportWarning> exportWarnings;
   final TextEditingController fileNameController;
   final bool isExporting;
@@ -1474,6 +2387,13 @@ class _ExportTab extends StatelessWidget {
   final VoidCallback onCopyTitle;
   final VoidCallback onCopyDescription;
   final VoidCallback onOpenStravaUpload;
+
+  bool _isProminentDistanceOverrideWarning(ExportWarning w) =>
+      hasDistanceOverride &&
+      ((exportFormat == ExportFormat.gpx &&
+              w.code == ExportWarningCode.gpxDropsCumulativeDistance) ||
+          (exportFormat == ExportFormat.kml &&
+              w.code == ExportWarningCode.kmlDropsCumulativeDistance));
 
   @override
   Widget build(BuildContext context) {
@@ -1513,29 +2433,64 @@ class _ExportTab extends StatelessWidget {
           ),
         ),
         for (final warning in exportWarnings.where(
-          (w) =>
-              w.isBlocking ||
-              (hasDistanceOverride &&
-                  exportFormat == ExportFormat.gpx &&
-                  w.code == ExportWarningCode.gpxDropsCumulativeDistance),
+          (w) => w.isBlocking || _isProminentDistanceOverrideWarning(w),
         )) ...[
           const SizedBox(height: 12),
           _ExportWarningCard(
             key: warning.isBlocking
                 ? const Key('export-blocking-warning')
-                : const Key('gpx-distance-override-warning'),
+                : Key(
+                    exportFormat == ExportFormat.kml
+                        ? 'kml-distance-override-warning'
+                        : 'gpx-distance-override-warning',
+                  ),
             warning: warning,
+          ),
+        ],
+        if (hasInvalidCalories) ...[
+          const SizedBox(height: 12),
+          Card(
+            key: const Key('export-invalid-calories-warning'),
+            color: colors.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    size: 18,
+                    color: colors.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Fix or clear the invalid Calories value in Edit & Channels before exporting.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colors.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
         const SizedBox(height: 20),
         FilledButton.icon(
-          onPressed: (isExporting || hasBlockingWarning) ? null : onSave,
+          onPressed:
+              (isExporting || hasBlockingWarning || hasInvalidCalories)
+                  ? null
+                  : onSave,
           icon: const Icon(Icons.save_alt),
           label: Text('Save $shortLabel'),
         ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
-          onPressed: (isExporting || hasBlockingWarning) ? null : onShare,
+          onPressed:
+              (isExporting || hasBlockingWarning || hasInvalidCalories)
+                  ? null
+                  : onShare,
           icon: const Icon(Icons.share),
           label: Text('Share $shortLabel'),
         ),
@@ -1554,77 +2509,75 @@ class _ExportTab extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 20),
-        Card(
-          key: const Key('strava-upload-helper-card'),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Strava Upload Helper',
-                  style: textTheme.titleSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Copy your edited metadata and open Strava\'s manual upload page.',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
+        if (exportFormat != ExportFormat.kml) ...[
+          const SizedBox(height: 20),
+          Card(
+            key: const Key('strava-upload-helper-card'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Strava Upload Helper',
+                    style: textTheme.titleSmall,
                   ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      key: const Key('copy-title-button'),
-                      onPressed: onCopyTitle,
-                      icon: Icon(
-                        titleCopied ? Icons.check : Icons.content_copy,
-                        size: 18,
-                      ),
-                      label: const Text('Copy Title'),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Copy your edited metadata and open Strava\'s manual upload page.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
                     ),
-                    OutlinedButton.icon(
-                      key: const Key('copy-description-button'),
-                      onPressed: onCopyDescription,
-                      icon: Icon(
-                        descriptionCopied ? Icons.check : Icons.content_copy,
-                        size: 18,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('copy-title-button'),
+                        onPressed: onCopyTitle,
+                        icon: Icon(
+                          titleCopied ? Icons.check : Icons.content_copy,
+                          size: 18,
+                        ),
+                        label: const Text('Copy Title'),
                       ),
-                      label: const Text('Copy Description'),
+                      OutlinedButton.icon(
+                        key: const Key('copy-description-button'),
+                        onPressed: onCopyDescription,
+                        icon: Icon(
+                          descriptionCopied ? Icons.check : Icons.content_copy,
+                          size: 18,
+                        ),
+                        label: const Text('Copy Description'),
+                      ),
+                    ],
+                  ),
+                  if (titleCopied || descriptionCopied) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      titleCopied ? 'Title copied' : 'Description copied',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
-                ),
-                if (titleCopied || descriptionCopied) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    titleCopied ? 'Title copied' : 'Description copied',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    key: const Key('open-strava-upload-button'),
+                    onPressed: onOpenStravaUpload,
+                    icon: const Icon(Icons.open_in_new),
+                    label: const Text('Open Strava Upload Page'),
                   ),
                 ],
-                const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  key: const Key('open-strava-upload-button'),
-                  onPressed: onOpenStravaUpload,
-                  icon: const Icon(Icons.open_in_new),
-                  label: const Text('Open Strava Upload Page'),
-                ),
-              ],
+              ),
             ),
           ),
-        ),
+        ],
         for (final warning in exportWarnings.where(
-          (w) =>
-              !w.isBlocking &&
-              !(hasDistanceOverride &&
-                  exportFormat == ExportFormat.gpx &&
-                  w.code == ExportWarningCode.gpxDropsCumulativeDistance),
+          (w) => !w.isBlocking && !_isProminentDistanceOverrideWarning(w),
         )) ...[
           const SizedBox(height: 12),
           _ExportWarningCard(

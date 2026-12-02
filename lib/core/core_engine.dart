@@ -5,12 +5,17 @@ import 'channel_blender.dart';
 import 'display_geometry.dart';
 import 'fit_codec.dart';
 import 'gpx_codec.dart';
+import 'health_workout.dart';
+import 'kml_codec.dart';
 import 'models.dart';
+import 'recent_sessions.dart';
 import 'sequential_stitcher.dart';
 import 'summary_calculator.dart';
 import 'tcx_codec.dart';
 
+export 'health_workout.dart';
 export 'models.dart';
+export 'recent_sessions.dart';
 
 /// Pure-Dart Core Engine Seam (zero Flutter imports).
 class CoreEngine {
@@ -34,6 +39,12 @@ class CoreEngine {
     return TcxCodec.parse(bytes, fileName: fileName);
   }
 
+  /// Parses KML [bytes] into a canonical [Activity], [ActivitySummary], and
+  /// defensive-parsing [Diagnostic]s.
+  static ParseResult parseKml(Uint8List bytes, {String? fileName}) {
+    return KmlCodec.parse(bytes, fileName: fileName);
+  }
+
   /// Applies [edit] to [activity] and serializes a clean GPX Export File.
   static ExportResult exportGpx(Activity activity, ActivityEdit edit) {
     return GpxCodec.export(activity, edit);
@@ -47,6 +58,11 @@ class CoreEngine {
   /// Applies [edit] to [activity] and serializes a clean TCX Export File.
   static ExportResult exportTcx(Activity activity, ActivityEdit edit) {
     return TcxCodec.export(activity, edit);
+  }
+
+  /// Applies [edit] to [activity] and serializes a clean KML Export File.
+  static ExportResult exportKml(Activity activity, ActivityEdit edit) {
+    return KmlCodec.export(activity, edit);
   }
 
   /// Runs [parseGpx] in a background Dart isolate.
@@ -73,6 +89,14 @@ class CoreEngine {
     return Isolate.run(() => parseTcx(bytes, fileName: fileName));
   }
 
+  /// Runs [parseKml] in a background Dart isolate.
+  static Future<ParseResult> parseKmlInIsolate(
+    Uint8List bytes, {
+    String? fileName,
+  }) {
+    return Isolate.run(() => parseKml(bytes, fileName: fileName));
+  }
+
   /// Runs [exportGpx] in a background Dart isolate.
   static Future<ExportResult> exportGpxInIsolate(
     Activity activity,
@@ -95,6 +119,14 @@ class CoreEngine {
     ActivityEdit edit,
   ) {
     return Isolate.run(() => exportTcx(activity, edit));
+  }
+
+  /// Runs [exportKml] in a background Dart isolate.
+  static Future<ExportResult> exportKmlInIsolate(
+    Activity activity,
+    ActivityEdit edit,
+  ) {
+    return Isolate.run(() => exportKml(activity, edit));
   }
 
   /// Builds downsampled display geometry for map and Channel charts without
@@ -248,6 +280,84 @@ class CoreEngine {
           ? MultiFileCombinationMode.channelBlending
           : MultiFileCombinationMode.sequentialStitching,
       overlapDuration: maxOverlap,
+    );
+  }
+
+  /// Maximum number of Recent Sessions retained in local history.
+  static const int maxRecentSessions = RecentSessionStore.maxItems;
+
+  /// Encodes [sessions] sorted most-recently-updated first into JSON.
+  static String encodeRecentSessions(List<RecentSession> sessions) {
+    return RecentSessionStore.encode(sessions);
+  }
+
+  /// Decodes a Recent Sessions JSON payload into sessions sorted newest-first.
+  static List<RecentSession> decodeRecentSessions(String rawJson) {
+    return RecentSessionStore.decode(rawJson);
+  }
+
+  /// Upserts [session] in place by id, sorts newest-first, and prunes any
+  /// entries beyond [maxItems].
+  static RecentSessionUpsertResult upsertRecentSession(
+    List<RecentSession> existing,
+    RecentSession session, {
+    int maxItems = maxRecentSessions,
+  }) {
+    return RecentSessionStore.upsert(existing, session, maxItems: maxItems);
+  }
+
+  /// Removes the session matching [sessionId].
+  static List<RecentSession> removeRecentSession(
+    List<RecentSession> existing,
+    String sessionId,
+  ) {
+    return RecentSessionStore.remove(existing, sessionId);
+  }
+
+  /// Assembles an on-device Health Connect / Apple HealthKit [payload] into a
+  /// canonical [Activity], [ActivitySummary], and defensive [Diagnostic]s.
+  static ParseResult assembleHealthWorkout(HealthWorkoutPayload payload) {
+    return HealthWorkoutAssembler.assemble(payload);
+  }
+
+  /// Runs [assembleHealthWorkout] in a background Dart isolate.
+  static Future<ParseResult> assembleHealthWorkoutInIsolate(
+    HealthWorkoutPayload payload,
+  ) {
+    return Isolate.run(() => assembleHealthWorkout(payload));
+  }
+
+  /// Enriches [baseActivity] with missing Heart Rate, Cadence, and Calories
+  /// from on-device Health [payload] via [ChannelBlender] without clobbering
+  /// existing GPS, elevation, recorded distance, or already-present Channels.
+  static HealthEnrichmentResult enrichWithHealthBiometrics(
+    Activity baseActivity,
+    HealthBiometricsPayload payload, {
+    List<Diagnostic> baseDiagnostics = const [],
+    Duration edgeTolerance = HealthBiometricsEnricher.defaultEdgeTolerance,
+  }) {
+    return HealthBiometricsEnricher.enrich(
+      baseActivity,
+      payload,
+      baseDiagnostics: baseDiagnostics,
+      edgeTolerance: edgeTolerance,
+    );
+  }
+
+  /// Runs [enrichWithHealthBiometrics] in a background Dart isolate.
+  static Future<HealthEnrichmentResult> enrichWithHealthBiometricsInIsolate(
+    Activity baseActivity,
+    HealthBiometricsPayload payload, {
+    List<Diagnostic> baseDiagnostics = const [],
+    Duration edgeTolerance = HealthBiometricsEnricher.defaultEdgeTolerance,
+  }) {
+    return Isolate.run(
+      () => enrichWithHealthBiometrics(
+        baseActivity,
+        payload,
+        baseDiagnostics: baseDiagnostics,
+        edgeTolerance: edgeTolerance,
+      ),
     );
   }
 }

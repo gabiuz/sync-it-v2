@@ -3,11 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sync_it/app/sync_it_app.dart';
-import 'package:sync_it/core/core_engine.dart';
-import 'package:sync_it/port/platform_io_port.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
 
-class _StitchFakePort implements PlatformIoPort {
+import 'test_helpers.dart';
+
+class _StitchFakePort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
   _StitchFakePort({this.pickedFiles = const []});
 
   List<PickedSourceFile> pickedFiles;
@@ -129,10 +133,10 @@ void main() {
         ],
       );
 
-      await tester.pumpWidget(SyncItApp(platformIoPort: fakePort));
+      await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
 
       // Selecting < 2 files shows actionable error
-      await tester.tap(find.byKey(const Key('stitch-parts-button')));
+      await tapSpeedDialAction(tester, const Key('stitch-parts-button'));
       await tester.pumpAndSettle();
       expect(
         find.textContaining('2 or more Source Files'),
@@ -155,7 +159,7 @@ void main() {
         }
       }
 
-      await tester.tap(find.byKey(const Key('stitch-parts-button')));
+      await tapSpeedDialAction(tester, const Key('stitch-parts-button'));
       await waitForFinder(find.text('Overview'));
       await tester.pumpAndSettle();
 
