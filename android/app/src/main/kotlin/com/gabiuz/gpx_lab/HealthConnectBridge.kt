@@ -46,20 +46,35 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
             HealthPermission.PERMISSION_READ_EXERCISE_ROUTE,
         )
+
+        private val BIOMETRICS_PERMISSIONS: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeartRateRecord::class),
+            HealthPermission.getReadPermission(StepsRecord::class),
+            HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+        )
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingPermissionSet: Set<String> = REQUIRED_PERMISSIONS
+    private var pendingRequireAllPermissions: Boolean = true
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
 
     fun registerActivityResultLauncher() {
         val contract = PermissionController.createRequestPermissionResultContract()
         permissionLauncher = activity.registerForActivityResult(contract) { granted ->
             val result = pendingPermissionResult
+            val expected = pendingPermissionSet
+            val requireAll = pendingRequireAllPermissions
             pendingPermissionResult = null
             if (result != null) {
-                val allGranted = granted.containsAll(REQUIRED_PERMISSIONS)
-                result.success(if (allGranted) "granted" else "denied")
+                val satisfied = if (requireAll) {
+                    granted.containsAll(expected)
+                } else {
+                    granted.any { it in expected }
+                }
+                result.success(if (satisfied) "granted" else "denied")
             }
         }
     }
@@ -68,7 +83,16 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         MethodChannel(messenger, CHANNEL_NAME).setMethodCallHandler { call, result ->
             when (call.method) {
                 "checkAvailability" -> handleCheckAvailability(result)
-                "requestPermissions" -> handleRequestPermissions(result)
+                "requestPermissions" -> handleRequestPermissions(
+                    result = result,
+                    permissions = REQUIRED_PERMISSIONS,
+                    requireAll = true,
+                )
+                "requestBiometricsPermissions" -> handleRequestPermissions(
+                    result = result,
+                    permissions = BIOMETRICS_PERMISSIONS,
+                    requireAll = false,
+                )
                 "listRecentWorkouts" -> handleListRecentWorkouts(call, result)
                 "readWorkoutPayload" -> handleReadWorkoutPayload(call, result)
                 "readBiometrics" -> handleReadBiometrics(call, result)
@@ -116,7 +140,11 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         }
     }
 
-    private fun handleRequestPermissions(result: MethodChannel.Result) {
+    private fun handleRequestPermissions(
+        result: MethodChannel.Result,
+        permissions: Set<String>,
+        requireAll: Boolean,
+    ) {
         val status = HealthConnectClient.getSdkStatus(activity, PROVIDER_PACKAGE)
         if (status != HealthConnectClient.SDK_AVAILABLE) {
             result.success("unavailable")
@@ -129,12 +157,19 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                 val granted = withContext(Dispatchers.IO) {
                     client.permissionController.getGrantedPermissions()
                 }
-                if (granted.containsAll(REQUIRED_PERMISSIONS)) {
+                val satisfied = if (requireAll) {
+                    granted.containsAll(permissions)
+                } else {
+                    granted.any { it in permissions }
+                }
+                if (satisfied) {
                     result.success("granted")
                     return@launch
                 }
                 pendingPermissionResult = result
-                permissionLauncher.launch(REQUIRED_PERMISSIONS)
+                pendingPermissionSet = permissions
+                pendingRequireAllPermissions = requireAll
+                permissionLauncher.launch(permissions)
             } catch (_: Exception) {
                 result.success("denied")
             }

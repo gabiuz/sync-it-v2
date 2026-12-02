@@ -157,6 +157,21 @@ final class HealthKitBridge {
     return types
   }
 
+  private var biometricsReadTypes: Set<HKObjectType> {
+    var types: Set<HKObjectType> = []
+    let quantityIds: [HKQuantityTypeIdentifier] = [
+      .heartRate,
+      .stepCount,
+      .activeEnergyBurned,
+    ]
+    for id in quantityIds {
+      if let qtyType = HKObjectType.quantityType(forIdentifier: id) {
+        types.insert(qtyType)
+      }
+    }
+    return types
+  }
+
   func register(with messenger: FlutterBinaryMessenger) {
     guard !isRegistered else { return }
     isRegistered = true
@@ -171,7 +186,9 @@ final class HealthKitBridge {
       case "checkAvailability":
         result(HKHealthStore.isHealthDataAvailable() ? "available" : "unavailable")
       case "requestPermissions":
-        self.handleRequestPermissions(result: result)
+        self.handleRequestPermissions(types: self.readTypes, result: result)
+      case "requestBiometricsPermissions":
+        self.handleRequestPermissions(types: self.biometricsReadTypes, result: result)
       case "listRecentWorkouts":
         let args = call.arguments as? [String: Any]
         let lookbackDays = (args?["lookbackDays"] as? Int) ?? 30
@@ -186,12 +203,15 @@ final class HealthKitBridge {
     }
   }
 
-  private func handleRequestPermissions(result: @escaping FlutterResult) {
+  private func handleRequestPermissions(
+    types: Set<HKObjectType>,
+    result: @escaping FlutterResult
+  ) {
     guard HKHealthStore.isHealthDataAvailable() else {
       result("unavailable")
       return
     }
-    healthStore.requestAuthorization(toShare: [], read: readTypes) { success, _ in
+    healthStore.requestAuthorization(toShare: [], read: types) { success, _ in
       DispatchQueue.main.async {
         result(success ? "granted" : "denied")
       }

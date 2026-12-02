@@ -93,6 +93,11 @@ abstract interface class PlatformIoPort {
   /// cadence/steps, distance, and calories from on-device Health storage.
   Future<HealthPermissionStatus> requestHealthPermissions();
 
+  /// Requests read-only biometric permissions (heart rate, cadence/steps, and
+  /// calories) from on-device Health storage without requiring workout session
+  /// or GPS route permissions.
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions();
+
   /// Lists recent on-device workouts recorded within the last [lookback].
   Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
     Duration lookback = const Duration(days: 30),

@@ -51,15 +51,21 @@ class _EnrichmentFakePort
     implements PlatformIoPort {
   _EnrichmentFakePort({
     required this.pickedFile,
+    this.multiPickedFiles = const [],
     this.availability = HealthPlatformAvailability.available,
     this.biometricsPayload,
   });
 
   final PickedSourceFile pickedFile;
+  final List<PickedSourceFile> multiPickedFiles;
   HealthPlatformAvailability availability;
   HealthPermissionStatus permissionStatus = HealthPermissionStatus.granted;
+  HealthPermissionStatus biometricsPermissionStatus =
+      HealthPermissionStatus.granted;
   HealthBiometricsPayload? biometricsPayload;
 
+  int fullPermissionRequestCount = 0;
+  int biometricsPermissionRequestCount = 0;
   DateTime? lastBiometricsStart;
   DateTime? lastBiometricsEnd;
   Duration? lastEdgeTolerance;
@@ -70,7 +76,8 @@ class _EnrichmentFakePort
   Future<PickedSourceFile?> pickSourceFile() async => pickedFile;
 
   @override
-  Future<List<PickedSourceFile>> pickMultipleSourceFiles() async => const [];
+  Future<List<PickedSourceFile>> pickMultipleSourceFiles() async =>
+      multiPickedFiles;
 
   @override
   Future<bool> saveExportFile({
@@ -108,8 +115,16 @@ class _EnrichmentFakePort
       availability;
 
   @override
-  Future<HealthPermissionStatus> requestHealthPermissions() async =>
-      permissionStatus;
+  Future<HealthPermissionStatus> requestHealthPermissions() async {
+    fullPermissionRequestCount++;
+    return permissionStatus;
+  }
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async {
+    biometricsPermissionRequestCount++;
+    return biometricsPermissionStatus;
+  }
 
   @override
   Future<HealthBiometricsPayload> readHealthBiometrics({
@@ -128,7 +143,7 @@ class _EnrichmentFakePort
 Future<void> _pumpIsolate(WidgetTester tester) async {
   await tester.pump();
   await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 120)),
+    () => Future<void>.delayed(const Duration(milliseconds: 350)),
   );
   await tester.pumpAndSettle();
 }
@@ -420,7 +435,7 @@ void main() {
 
       // 2. Permission denied
       fakePort.availability = HealthPlatformAvailability.available;
-      fakePort.permissionStatus = HealthPermissionStatus.denied;
+      fakePort.biometricsPermissionStatus = HealthPermissionStatus.denied;
       await tester.tap(
         find.byKey(const Key('overview-pull-health-biometrics-button')),
       );
@@ -431,7 +446,7 @@ void main() {
       );
 
       // 3. No overlapping samples
-      fakePort.permissionStatus = HealthPermissionStatus.granted;
+      fakePort.biometricsPermissionStatus = HealthPermissionStatus.granted;
       fakePort.biometricsPayload = HealthBiometricsPayload(
         startTime: DateTime.utc(2026, 11, 20, 6, 0, 0),
         endTime: DateTime.utc(2026, 11, 20, 6, 0, 30),
@@ -505,6 +520,146 @@ void main() {
       await tapSpeedDialAction(tester, const Key('import-source-button'));
       await _pumpIsolate(tester);
 
+      expect(
+        find.byKey(const Key('overview-health-enrichment-card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('overview-pull-health-biometrics-button')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'preserves >32-byte title, unedited GPX description, and original filename on Recent Session reopen, and requests only biometrics permissions',
+    (tester) async {
+      const longTitle =
+          'Sunday Morning Riverfront Tempo Progression Run 10K';
+      const originalDesc =
+          'Negative split along the boardwalk with strong headwind.';
+      const gpxWithLongMetadata = '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Health"
+  xmlns="http://www.topografix.com/GPX/1/1"
+  xmlns:hw="http://www.huawei.com/gpx/extensions">
+  <metadata>
+    <name>$longTitle</name>
+    <desc>$originalDesc</desc>
+  </metadata>
+  <trk>
+    <name>$longTitle</name>
+    <desc>$originalDesc</desc>
+    <type>Outdoor run</type>
+    <extensions>
+      <hw:totalDistance>7150.0</hw:totalDistance>
+    </extensions>
+    <trkseg>
+      <trkpt lat="14.600000" lon="120.984000">
+        <ele>12.0</ele>
+        <time>2026-11-20T06:00:00Z</time>
+      </trkpt>
+      <trkpt lat="14.663866" lon="120.984000">
+        <ele>18.0</ele>
+        <time>2026-11-20T06:00:30Z</time>
+      </trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+
+      final t0 = DateTime.utc(2026, 11, 20, 6, 0, 0);
+      final fakePort = _EnrichmentFakePort(
+        pickedFile: PickedSourceFile(
+          fileName: 'riverfront_run.gpx',
+          bytes: _utf8(gpxWithLongMetadata),
+        ),
+        biometricsPayload: HealthBiometricsPayload(
+          startTime: t0,
+          endTime: t0.add(const Duration(seconds: 30)),
+          heartRateSamples: [
+            HealthHeartRateSample(timestamp: t0, bpm: 150),
+            HealthHeartRateSample(
+              timestamp: t0.add(const Duration(seconds: 30)),
+              bpm: 162,
+            ),
+          ],
+          totalCalories: 490,
+        ),
+      );
+      // Full workout/route permission denied, biometrics-only permission granted
+      fakePort.permissionStatus = HealthPermissionStatus.denied;
+      fakePort.biometricsPermissionStatus = HealthPermissionStatus.granted;
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _pumpIsolate(tester);
+
+      await _scrollToAndTap(
+        tester,
+        find.byKey(const Key('overview-pull-health-biometrics-button')),
+      );
+
+      expect(fakePort.biometricsPermissionRequestCount, 1);
+      expect(fakePort.fullPermissionRequestCount, 0);
+
+      // Close and reopen Recent Session -> full title, description, filename & HR survive
+      await tester.tap(find.byTooltip('Back to Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(longTitle));
+      await _pumpIsolate(tester);
+
+      expect(find.text(longTitle), findsWidgets);
+      expect(find.textContaining('riverfront_run.gpx'), findsOneWidget);
+      expect(find.text('490 kcal'), findsOneWidget);
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      final titleField = tester.widget<TextField>(
+        find.byKey(const Key('edit-title-field')),
+      );
+      final descField = tester.widget<TextField>(
+        find.byKey(const Key('edit-description-field')),
+      );
+      expect(titleField.controller?.text, longTitle);
+      expect(descField.controller?.text, originalDesc);
+    },
+  );
+
+  testWidgets(
+    'does not surface Pull Biometrics from Health on Blended multi-file sessions',
+    (tester) async {
+      final fakePort = _EnrichmentFakePort(
+        pickedFile: PickedSourceFile(
+          fileName: 'route.gpx',
+          bytes: _utf8(_bareHuaweiGpx),
+        ),
+        multiPickedFiles: [
+          PickedSourceFile(
+            fileName: 'route_a.gpx',
+            bytes: _utf8(_bareHuaweiGpx),
+          ),
+          PickedSourceFile(
+            fileName: 'route_b.gpx',
+            bytes: _utf8(_bareHuaweiGpx),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('blend-channels-button'));
+      for (var i = 0; i < 40; i++) {
+        await tester.pump();
+        if (find.text('Overview').evaluate().isNotEmpty) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.text('Overview'), findsOneWidget);
       expect(
         find.byKey(const Key('overview-health-enrichment-card')),
         findsNothing,

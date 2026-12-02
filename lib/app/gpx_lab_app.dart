@@ -263,6 +263,16 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
     if (idx == -1) return;
 
+    final existing = _recentSessions[idx];
+    if (existing.mode != RecentSessionMode.single) {
+      _updateActiveSession(
+        snapshot,
+        status: RecentSessionStatus.edited,
+        clearLastExportFormat: true,
+      );
+      return;
+    }
+
     // Cache a lossless FIT snapshot of the enriched Activity so reopening this
     // Recent Session offline restores Heart Rate, Cadence, Calories, GPS, and
     // recorded distance intact.
@@ -274,8 +284,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
           );
     if (!mounted) return;
 
-    final existing = _recentSessions[idx];
-    final displayFileName = _healthCacheFileName(enrichedActivity);
+    final displayFileName = existing.sources.isNotEmpty
+        ? existing.sources.first.fileName
+        : _healthCacheFileName(enrichedActivity);
     const storedFileName = '0_enriched_health.fit';
     await widget.platformIoPort.writeRecentSessionSourceFile(
       sessionId: sessionId,
@@ -283,6 +294,20 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       bytes: fitSnapshot.bytes,
     );
     if (!mounted) return;
+
+    // Preserve full untruncated title & original description in RecentSession.edit
+    // because FIT truncates titles to 32 bytes and omits descriptions.
+    final preservedEdit = ActivityEdit(
+      title: snapshot.edit.title ?? enrichedActivity.title,
+      description: snapshot.edit.description ?? enrichedActivity.description,
+      sportType: snapshot.edit.sportType,
+      distanceOverrideMeters: snapshot.edit.distanceOverrideMeters,
+      caloriesOverride: snapshot.edit.caloriesOverride,
+      clearCalories: snapshot.edit.clearCalories,
+      deviceInfoOverride: snapshot.edit.deviceInfoOverride,
+      clearDeviceInfo: snapshot.edit.clearDeviceInfo,
+      strippedChannels: snapshot.edit.strippedChannels,
+    );
 
     final updated = RecentSession(
       id: existing.id,
@@ -301,7 +326,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       createdAt: existing.createdAt,
       updatedAt: DateTime.now().toUtc(),
       status: RecentSessionStatus.edited,
-      edit: snapshot.edit,
+      edit: preservedEdit,
     );
 
     final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);

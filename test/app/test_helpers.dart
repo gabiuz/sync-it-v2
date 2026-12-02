@@ -17,6 +17,10 @@ mixin NoOpHealthPortMixin implements PlatformIoPort {
       HealthPermissionStatus.unavailable;
 
   @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
   Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
     Duration lookback = const Duration(days: 30),
   }) async =>
@@ -88,6 +92,10 @@ mixin InMemoryRecentSessionsPortMixin on Object
 
   @override
   Future<HealthPermissionStatus> requestHealthPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
       HealthPermissionStatus.unavailable;
 
   @override

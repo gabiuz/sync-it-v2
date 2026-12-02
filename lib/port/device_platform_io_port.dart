@@ -290,11 +290,16 @@ class DevicePlatformIoPort implements PlatformIoPort {
   }
 
   @override
-  Future<HealthPermissionStatus> requestHealthPermissions() async {
+  Future<HealthPermissionStatus> requestHealthPermissions() =>
+      _invokePermissionRequest('requestPermissions');
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() =>
+      _invokePermissionRequest('requestBiometricsPermissions');
+
+  Future<HealthPermissionStatus> _invokePermissionRequest(String method) async {
     try {
-      final raw = await _healthMethodChannel.invokeMethod<String>(
-        'requestPermissions',
-      );
+      final raw = await _healthMethodChannel.invokeMethod<String>(method);
       switch (raw) {
         case 'granted':
           return HealthPermissionStatus.granted;

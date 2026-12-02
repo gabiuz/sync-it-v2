@@ -237,6 +237,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   List<String> get _missingBiometricLabels {
+    if (widget.blendSources != null || widget.stitchSources != null) {
+      return const [];
+    }
     final activity = _activeResult.activity;
     if (activity.trackpoints.isEmpty) return const [];
     final missing = <String>[];
@@ -312,7 +315,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         return;
       }
 
-      final permission = await widget.platformIoPort.requestHealthPermissions();
+      final permission =
+          await widget.platformIoPort.requestHealthBiometricsPermissions();
       if (!mounted) return;
       if (permission == HealthPermissionStatus.denied) {
         _setHealthEnrichmentStatus(
