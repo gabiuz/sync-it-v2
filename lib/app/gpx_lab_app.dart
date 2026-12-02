@@ -254,6 +254,91 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     );
   }
 
+  Future<void> _handleActivityEnriched(
+    Activity enrichedActivity,
+    WorkbenchSessionSnapshot snapshot,
+  ) async {
+    final sessionId = _activeSessionId;
+    if (sessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    final existing = _recentSessions[idx];
+    if (existing.mode != RecentSessionMode.single) {
+      _updateActiveSession(
+        snapshot,
+        status: RecentSessionStatus.edited,
+        clearLastExportFormat: true,
+      );
+      return;
+    }
+
+    // Cache a lossless FIT snapshot of the enriched Activity so reopening this
+    // Recent Session offline restores Heart Rate, Cadence, Calories, GPS, and
+    // recorded distance intact.
+    final fitSnapshot = enrichedActivity.trackpoints.length <= 2000
+        ? CoreEngine.exportFit(enrichedActivity, const ActivityEdit())
+        : await CoreEngine.exportFitInIsolate(
+            enrichedActivity,
+            const ActivityEdit(),
+          );
+    if (!mounted) return;
+
+    final displayFileName = existing.sources.isNotEmpty
+        ? existing.sources.first.fileName
+        : _healthCacheFileName(enrichedActivity);
+    const storedFileName = '0_enriched_health.fit';
+    await widget.platformIoPort.writeRecentSessionSourceFile(
+      sessionId: sessionId,
+      storedFileName: storedFileName,
+      bytes: fitSnapshot.bytes,
+    );
+    if (!mounted) return;
+
+    // Preserve full untruncated title & original description in RecentSession.edit
+    // because FIT truncates titles to 32 bytes and omits descriptions.
+    final preservedEdit = ActivityEdit(
+      title: snapshot.edit.title ?? enrichedActivity.title,
+      description: snapshot.edit.description ?? enrichedActivity.description,
+      sportType: snapshot.edit.sportType,
+      distanceOverrideMeters: snapshot.edit.distanceOverrideMeters,
+      caloriesOverride: snapshot.edit.caloriesOverride,
+      clearCalories: snapshot.edit.clearCalories,
+      deviceInfoOverride: snapshot.edit.deviceInfoOverride,
+      clearDeviceInfo: snapshot.edit.clearDeviceInfo,
+      strippedChannels: snapshot.edit.strippedChannels,
+    );
+
+    final updated = RecentSession(
+      id: existing.id,
+      mode: RecentSessionMode.single,
+      sources: List.unmodifiable([
+        RecentSessionSourceRef(
+          fileName: displayFileName,
+          storedFileName: storedFileName,
+        ),
+      ]),
+      title: snapshot.title,
+      sportType: snapshot.sportType,
+      activityStartTime: existing.activityStartTime,
+      distanceMeters: snapshot.distanceMeters,
+      duration: snapshot.duration,
+      createdAt: existing.createdAt,
+      updatedAt: DateTime.now().toUtc(),
+      status: RecentSessionStatus.edited,
+      edit: preservedEdit,
+    );
+
+    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    setState(() {
+      _recentSessions = upsertResult.sessions;
+    });
+    await _persistRecentSessions(
+      upsertResult.sessions,
+      pruned: upsertResult.pruned,
+    );
+  }
+
   void _handleSessionExported(
     WorkbenchSessionSnapshot snapshot,
     ExportFormat format,
@@ -951,6 +1036,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       sourceFileName: _sourceFileName ?? 'activity.gpx',
       initialEdit: _initialEdit,
       onSessionEdited: _handleSessionEdited,
+      onActivityEnriched: _handleActivityEnriched,
       onSessionExported: _handleSessionExported,
       blendSources: _blendSources,
       initialBlendConfig: _blendConfig,

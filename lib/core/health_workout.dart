@@ -1,3 +1,4 @@
+import 'channel_blender.dart';
 import 'models.dart';
 import 'summary_calculator.dart';
 
@@ -133,6 +134,41 @@ class HealthWorkoutPayload {
   final int? totalCalories;
 }
 
+/// Time-bounded biometric telemetry payload fetched from on-device Health
+/// storage to enrich an imported [Activity] without clobbering its route.
+class HealthBiometricsPayload {
+  const HealthBiometricsPayload({
+    required this.startTime,
+    required this.endTime,
+    this.heartRateSamples = const [],
+    this.cadenceSamples = const [],
+    this.stepIntervals = const [],
+    this.totalCalories,
+  });
+
+  final DateTime startTime;
+  final DateTime endTime;
+  final List<HealthHeartRateSample> heartRateSamples;
+  final List<HealthCadenceSample> cadenceSamples;
+  final List<HealthStepIntervalSample> stepIntervals;
+  final int? totalCalories;
+}
+
+/// Outcome of enriching an [Activity] with on-device Health biometrics.
+class HealthEnrichmentResult {
+  const HealthEnrichmentResult({
+    required this.parseResult,
+    required this.addedChannels,
+    required this.addedCalories,
+  });
+
+  final ParseResult parseResult;
+  final Set<Channel> addedChannels;
+  final bool addedCalories;
+
+  bool get hasChanges => addedChannels.isNotEmpty || addedCalories;
+}
+
 /// Pure-Dart mapper from platform-specific Health Connect / HealthKit sport
 /// identifiers to canonical [SportType].
 class HealthSportMapper {
@@ -201,52 +237,20 @@ class HealthWorkoutAssembler {
     final windowEnd = endTime.add(_sampleGraceWindow);
 
     // 1. Clean & normalize heart-rate samples (drop <= 0 bpm).
-    var droppedZeroHr = 0;
-    final validHr = <({DateTime timestamp, double value})>[];
-    for (final sample in payload.heartRateSamples) {
-      final ts = sample.timestamp.toUtc();
-      if (sample.bpm <= 0) {
-        droppedZeroHr++;
-        continue;
-      }
-      if (ts.isBefore(windowStart) || ts.isAfter(windowEnd)) continue;
-      validHr.add((timestamp: ts, value: sample.bpm.toDouble()));
-    }
-    if (droppedZeroHr > 0) {
-      diagnostics.add(
-        Diagnostic(
-          code: DiagnosticCode.zeroHeartRateDropped,
-          severity: DiagnosticSeverity.info,
-          message:
-              'Dropped $droppedZeroHr zero or invalid heart-rate sample(s) from Health data.',
-          count: droppedZeroHr,
-        ),
-      );
-    }
-    final hrChannelSamples = _sortAndDeduplicateSamples(validHr);
+    final hrChannelSamples = _cleanHeartRateSamples(
+      payload.heartRateSamples,
+      windowStart: windowStart,
+      windowEnd: windowEnd,
+      diagnostics: diagnostics,
+    );
 
     // 2. Clean & normalize cadence samples (with step-interval fallback).
-    final validCadence = <({DateTime timestamp, double value})>[];
-    for (final sample in payload.cadenceSamples) {
-      final ts = sample.timestamp.toUtc();
-      if (sample.rpm <= 0) continue;
-      if (ts.isBefore(windowStart) || ts.isAfter(windowEnd)) continue;
-      validCadence.add((timestamp: ts, value: sample.rpm.toDouble()));
-    }
-    if (validCadence.isEmpty && payload.stepIntervals.isNotEmpty) {
-      for (final interval in payload.stepIntervals) {
-        if (interval.steps <= 0) continue;
-        final iStart = interval.startTime.toUtc();
-        final iEnd = interval.endTime.toUtc();
-        final durationMs = iEnd.difference(iStart).inMilliseconds;
-        if (durationMs <= 0) continue;
-        final mid = iStart.add(Duration(milliseconds: durationMs ~/ 2));
-        if (mid.isBefore(windowStart) || mid.isAfter(windowEnd)) continue;
-        final spm = (interval.steps / (durationMs / 60000.0)).clamp(1.0, 300.0);
-        validCadence.add((timestamp: mid, value: spm));
-      }
-    }
-    final cadenceChannelSamples = _sortAndDeduplicateSamples(validCadence);
+    final cadenceChannelSamples = _cleanCadenceSamples(
+      cadenceSamples: payload.cadenceSamples,
+      stepIntervals: payload.stepIntervals,
+      windowStart: windowStart,
+      windowEnd: windowEnd,
+    );
 
     // 3. Clean & sort distance delta samples.
     final validDistances = <HealthDistanceSample>[];
@@ -661,6 +665,66 @@ class HealthWorkoutAssembler {
     ];
   }
 
+  static List<({DateTime timestamp, double value})> _cleanHeartRateSamples(
+    List<HealthHeartRateSample> rawSamples, {
+    required DateTime windowStart,
+    required DateTime windowEnd,
+    required List<Diagnostic> diagnostics,
+  }) {
+    var droppedZeroHr = 0;
+    final validHr = <({DateTime timestamp, double value})>[];
+    for (final sample in rawSamples) {
+      final ts = sample.timestamp.toUtc();
+      if (ts.isBefore(windowStart) || ts.isAfter(windowEnd)) continue;
+      if (sample.bpm <= 0) {
+        droppedZeroHr++;
+        continue;
+      }
+      validHr.add((timestamp: ts, value: sample.bpm.toDouble()));
+    }
+    if (droppedZeroHr > 0) {
+      diagnostics.add(
+        Diagnostic(
+          code: DiagnosticCode.zeroHeartRateDropped,
+          severity: DiagnosticSeverity.info,
+          message:
+              'Dropped $droppedZeroHr zero or invalid heart-rate sample(s) from Health data.',
+          count: droppedZeroHr,
+        ),
+      );
+    }
+    return _sortAndDeduplicateSamples(validHr);
+  }
+
+  static List<({DateTime timestamp, double value})> _cleanCadenceSamples({
+    required List<HealthCadenceSample> cadenceSamples,
+    required List<HealthStepIntervalSample> stepIntervals,
+    required DateTime windowStart,
+    required DateTime windowEnd,
+  }) {
+    final validCadence = <({DateTime timestamp, double value})>[];
+    for (final sample in cadenceSamples) {
+      final ts = sample.timestamp.toUtc();
+      if (sample.rpm <= 0) continue;
+      if (ts.isBefore(windowStart) || ts.isAfter(windowEnd)) continue;
+      validCadence.add((timestamp: ts, value: sample.rpm.toDouble()));
+    }
+    if (validCadence.isEmpty && stepIntervals.isNotEmpty) {
+      for (final interval in stepIntervals) {
+        if (interval.steps <= 0) continue;
+        final iStart = interval.startTime.toUtc();
+        final iEnd = interval.endTime.toUtc();
+        final durationMs = iEnd.difference(iStart).inMilliseconds;
+        if (durationMs <= 0) continue;
+        final mid = iStart.add(Duration(milliseconds: durationMs ~/ 2));
+        if (mid.isBefore(windowStart) || mid.isAfter(windowEnd)) continue;
+        final spm = (interval.steps / (durationMs / 60000.0)).clamp(1.0, 300.0);
+        validCadence.add((timestamp: mid, value: spm));
+      }
+    }
+    return _sortAndDeduplicateSamples(validCadence);
+  }
+
   static List<({DateTime timestamp, double value})> _sortAndDeduplicateSamples(
     List<({DateTime timestamp, double value})> raw,
   ) {
@@ -733,5 +797,213 @@ class HealthWorkoutAssembler {
     }
 
     return null;
+  }
+}
+
+/// Pure-Dart enricher that blends on-device Health Heart Rate, Cadence, and
+/// Calories onto an imported [Activity]'s Base Timeline using [ChannelBlender]
+/// without clobbering existing GPS, elevation, recorded distance, or Channels.
+class HealthBiometricsEnricher {
+  const HealthBiometricsEnricher._();
+
+  static const Duration defaultEdgeTolerance = Duration(seconds: 30);
+
+  static HealthEnrichmentResult enrich(
+    Activity baseActivity,
+    HealthBiometricsPayload payload, {
+    List<Diagnostic> baseDiagnostics = const [],
+    Duration edgeTolerance = defaultEdgeTolerance,
+  }) {
+    HealthEnrichmentResult unchanged() => HealthEnrichmentResult(
+          parseResult: ParseResult(
+            activity: baseActivity,
+            summary: SummaryCalculator.compute(baseActivity),
+            diagnostics: List.unmodifiable(baseDiagnostics),
+          ),
+          addedChannels: const {},
+          addedCalories: false,
+        );
+
+    if (baseActivity.trackpoints.isEmpty) {
+      return unchanged();
+    }
+
+    final needsHr = !baseActivity.availableChannels.contains(Channel.heartRate);
+    final needsCadence =
+        !baseActivity.availableChannels.contains(Channel.cadence);
+    final needsCalories = baseActivity.calories == null;
+
+    if (!needsHr && !needsCadence && !needsCalories) {
+      return unchanged();
+    }
+
+    var baseStart = baseActivity.trackpoints.first.timestamp.toUtc();
+    var baseEnd = baseActivity.trackpoints.last.timestamp.toUtc();
+    if (baseEnd.isBefore(baseStart)) {
+      final tmp = baseStart;
+      baseStart = baseEnd;
+      baseEnd = tmp;
+    }
+
+    final windowStart = baseStart.subtract(edgeTolerance);
+    final windowEnd = baseEnd.add(edgeTolerance);
+    final enrichmentDiagnostics = <Diagnostic>[];
+
+    // 1. Clean & normalize Health HR samples (only if base lacks HR).
+    final hrByTimestamp = <DateTime, int>{};
+    if (needsHr) {
+      for (final item in HealthWorkoutAssembler._cleanHeartRateSamples(
+        payload.heartRateSamples,
+        windowStart: windowStart,
+        windowEnd: windowEnd,
+        diagnostics: enrichmentDiagnostics,
+      )) {
+        hrByTimestamp[item.timestamp] = item.value.round();
+      }
+    }
+
+    // 2. Clean & normalize Health cadence samples with step-interval fallback
+    // (only if base lacks cadence).
+    final cadenceByTimestamp = <DateTime, int>{};
+    if (needsCadence) {
+      for (final item in HealthWorkoutAssembler._cleanCadenceSamples(
+        cadenceSamples: payload.cadenceSamples,
+        stepIntervals: payload.stepIntervals,
+        windowStart: windowStart,
+        windowEnd: windowEnd,
+      )) {
+        cadenceByTimestamp[item.timestamp] = item.value.round();
+      }
+    }
+
+    // 3. Resolve missing Calories (only if base lacks calories).
+    final healthCalories =
+        (needsCalories && payload.totalCalories != null && payload.totalCalories! > 0)
+            ? payload.totalCalories
+            : null;
+
+    if (hrByTimestamp.isEmpty &&
+        cadenceByTimestamp.isEmpty &&
+        healthCalories == null) {
+      return unchanged();
+    }
+
+    // 4. Build secondary Health Activity with exact raw sample timestamps so
+    // ChannelBlender's ±5s alignment preserves partial coverage gaps cleanly.
+    final timestamps = <DateTime>{
+      ...hrByTimestamp.keys,
+      ...cadenceByTimestamp.keys,
+    }.toList()
+      ..sort();
+
+    final healthTrackpoints = <Trackpoint>[
+      for (final ts in timestamps)
+        Trackpoint(
+          timestamp: ts,
+          heartRateBpm: hrByTimestamp[ts],
+          cadenceRpm: cadenceByTimestamp[ts],
+        ),
+    ];
+
+    final healthChannels = <Channel>{
+      if (hrByTimestamp.isNotEmpty) Channel.heartRate,
+      if (cadenceByTimestamp.isNotEmpty) Channel.cadence,
+    };
+
+    final healthActivity = Activity(
+      title: 'Health Biometrics',
+      description: '',
+      sportType: baseActivity.sportType,
+      trackpoints: List.unmodifiable(healthTrackpoints),
+      laps: const [],
+      availableChannels: Set.unmodifiable(healthChannels),
+      calories: healthCalories,
+    );
+
+    const baseId = 'base';
+    const healthId = 'health';
+
+    final channelSources = <Channel, String?>{
+      for (final ch in Channel.values)
+        ch: baseActivity.availableChannels.contains(ch)
+            ? baseId
+            : (ch == Channel.heartRate && hrByTimestamp.isNotEmpty)
+                ? healthId
+                : (ch == Channel.cadence && cadenceByTimestamp.isNotEmpty)
+                    ? healthId
+                    : null,
+    };
+
+    final blendConfig = BlendConfiguration(
+      baseSourceId: baseId,
+      channelSources: Map.unmodifiable(channelSources),
+      lapsSourceId: baseId,
+      caloriesSourceId: healthCalories != null ? healthId : baseId,
+      sportTypeSourceId: baseId,
+      deviceInfoSourceId: baseId,
+    );
+
+    final blended = ChannelBlender.blend(
+      [
+        BlendSource(
+          id: baseId,
+          fileName: baseActivity.title,
+          activity: baseActivity,
+          diagnostics: baseDiagnostics,
+        ),
+        BlendSource(
+          id: healthId,
+          fileName: 'Health Biometrics',
+          activity: healthActivity,
+          diagnostics: enrichmentDiagnostics,
+        ),
+      ],
+      blendConfig,
+    );
+
+    final addedChannels = <Channel>{
+      if (needsHr &&
+          blended.activity.availableChannels.contains(Channel.heartRate))
+        Channel.heartRate,
+      if (needsCadence &&
+          blended.activity.availableChannels.contains(Channel.cadence))
+        Channel.cadence,
+    };
+    final addedCalories = needsCalories && blended.activity.calories != null;
+
+    if (addedChannels.isEmpty && !addedCalories) {
+      return unchanged();
+    }
+
+    var finalActivity = blended.activity;
+    if (addedCalories &&
+        finalActivity.laps.length == 1 &&
+        finalActivity.laps.single.calories == null) {
+      final onlyLap = finalActivity.laps.single;
+      finalActivity = finalActivity.copyWith(
+        laps: List.unmodifiable([
+          Lap(
+            startTime: onlyLap.startTime,
+            endTime: onlyLap.endTime,
+            distanceMeters: onlyLap.distanceMeters,
+            avgHeartRateBpm: onlyLap.avgHeartRateBpm,
+            maxHeartRateBpm: onlyLap.maxHeartRateBpm,
+            avgCadenceRpm: onlyLap.avgCadenceRpm,
+            maxCadenceRpm: onlyLap.maxCadenceRpm,
+            calories: finalActivity.calories,
+          ),
+        ]),
+      );
+    }
+
+    return HealthEnrichmentResult(
+      parseResult: ParseResult(
+        activity: finalActivity,
+        summary: SummaryCalculator.compute(finalActivity),
+        diagnostics: List.unmodifiable(blended.diagnostics),
+      ),
+      addedChannels: Set.unmodifiable(addedChannels),
+      addedCalories: addedCalories,
+    );
   }
 }

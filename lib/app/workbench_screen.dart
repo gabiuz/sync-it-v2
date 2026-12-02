@@ -39,6 +39,7 @@ class WorkbenchScreen extends StatefulWidget {
     required this.onClose,
     this.initialEdit,
     this.onSessionEdited,
+    this.onActivityEnriched,
     this.onSessionExported,
     this.blendSources,
     this.initialBlendConfig,
@@ -57,6 +58,10 @@ class WorkbenchScreen extends StatefulWidget {
   final VoidCallback onClose;
   final ActivityEdit? initialEdit;
   final ValueChanged<WorkbenchSessionSnapshot>? onSessionEdited;
+  final Future<void> Function(
+    Activity enrichedActivity,
+    WorkbenchSessionSnapshot snapshot,
+  )? onActivityEnriched;
   final void Function(WorkbenchSessionSnapshot snapshot, ExportFormat format)?
       onSessionExported;
   final List<BlendSource>? blendSources;
@@ -96,6 +101,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   final Set<StrippableChannel> _strippedChannels = <StrippableChannel>{};
   bool _isExporting = false;
   String? _exportStatusMessage;
+  bool _isPullingHealthBiometrics = false;
+  String? _healthEnrichmentStatusMessage;
+  bool _healthEnrichmentStatusIsError = false;
   bool _titleCopied = false;
   bool _descriptionCopied = false;
   ActivityDisplayGeometry? _displayGeometry;
@@ -226,6 +234,179 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   void _notifySessionEdited() {
     widget.onSessionEdited?.call(_buildSessionSnapshot());
+  }
+
+  List<String> get _missingBiometricLabels {
+    if (widget.blendSources != null || widget.stitchSources != null) {
+      return const [];
+    }
+    final activity = _activeResult.activity;
+    if (activity.trackpoints.isEmpty) return const [];
+    final missing = <String>[];
+    if (!activity.availableChannels.contains(Channel.heartRate)) {
+      missing.add('Heart Rate');
+    }
+    if (!activity.availableChannels.contains(Channel.cadence)) {
+      missing.add('Cadence');
+    }
+    if (activity.calories == null && !_hasCustomCalories) {
+      missing.add('Calories');
+    }
+    return missing;
+  }
+
+  bool get _canPullHealthBiometrics => _missingBiometricLabels.isNotEmpty;
+
+  static String _formatPulledBiometricsSummary(
+    Set<Channel> addedChannels,
+    bool addedCalories,
+  ) {
+    final items = <String>[
+      if (addedChannels.contains(Channel.heartRate)) 'Heart Rate',
+      if (addedChannels.contains(Channel.cadence)) 'Cadence',
+      if (addedCalories) 'Calories',
+    ];
+    if (items.isEmpty) {
+      return 'No matching Health biometrics found for this Activity\'s timeframe.';
+    }
+    if (items.length == 1) {
+      return 'Pulled ${items.first} from Health.';
+    }
+    if (items.length == 2) {
+      return 'Pulled ${items[0]} and ${items[1]} from Health.';
+    }
+    return 'Pulled ${items[0]}, ${items[1]}, and ${items[2]} from Health.';
+  }
+
+  void _setHealthEnrichmentStatus(String message, {required bool isError}) {
+    setState(() {
+      _isPullingHealthBiometrics = false;
+      _healthEnrichmentStatusMessage = message;
+      _healthEnrichmentStatusIsError = isError;
+    });
+  }
+
+  Future<void> _pullBiometricsFromHealth() async {
+    final activity = _activeResult.activity;
+    if (_isPullingHealthBiometrics || activity.trackpoints.isEmpty) return;
+
+    setState(() {
+      _isPullingHealthBiometrics = true;
+      _healthEnrichmentStatusMessage = null;
+      _healthEnrichmentStatusIsError = false;
+    });
+
+    try {
+      final availability =
+          await widget.platformIoPort.checkHealthAvailability();
+      if (!mounted) return;
+      if (availability == HealthPlatformAvailability.unavailable) {
+        _setHealthEnrichmentStatus(
+          'On-device Health storage (Health Connect / Apple Health) is not available on this device.',
+          isError: true,
+        );
+        return;
+      }
+      if (availability == HealthPlatformAvailability.updateRequired) {
+        _setHealthEnrichmentStatus(
+          'Health Connect requires an update before biometrics can be read.',
+          isError: true,
+        );
+        return;
+      }
+
+      final permission =
+          await widget.platformIoPort.requestHealthBiometricsPermissions();
+      if (!mounted) return;
+      if (permission == HealthPermissionStatus.denied) {
+        _setHealthEnrichmentStatus(
+          'Health permission was denied. Grant read access to pull biometrics from Health.',
+          isError: true,
+        );
+        return;
+      }
+      if (permission == HealthPermissionStatus.unavailable) {
+        _setHealthEnrichmentStatus(
+          'On-device Health storage is unavailable.',
+          isError: true,
+        );
+        return;
+      }
+
+      var startTime = activity.trackpoints.first.timestamp.toUtc();
+      var endTime = activity.trackpoints.last.timestamp.toUtc();
+      if (endTime.isBefore(startTime)) {
+        final tmp = startTime;
+        startTime = endTime;
+        endTime = tmp;
+      }
+
+      final rawPayload = await widget.platformIoPort.readHealthBiometrics(
+        startTime: startTime,
+        endTime: endTime,
+      );
+      if (!mounted) return;
+
+      // Never overwrite user-edited or explicitly cleared Calories in the
+      // enriched Activity or cached Recent Session snapshot.
+      final payload = _hasCustomCalories
+          ? HealthBiometricsPayload(
+              startTime: rawPayload.startTime,
+              endTime: rawPayload.endTime,
+              heartRateSamples: rawPayload.heartRateSamples,
+              cadenceSamples: rawPayload.cadenceSamples,
+              stepIntervals: rawPayload.stepIntervals,
+            )
+          : rawPayload;
+
+      final enrichment = activity.trackpoints.length <= 2000
+          ? CoreEngine.enrichWithHealthBiometrics(
+              activity,
+              payload,
+              baseDiagnostics: _activeResult.diagnostics,
+            )
+          : await CoreEngine.enrichWithHealthBiometricsInIsolate(
+              activity,
+              payload,
+              baseDiagnostics: _activeResult.diagnostics,
+            );
+      if (!mounted) return;
+
+      if (!enrichment.hasChanges) {
+        _setHealthEnrichmentStatus(
+          'No matching Health biometrics found for this Activity\'s timeframe.',
+          isError: false,
+        );
+        return;
+      }
+
+      await _applyRecomputedResult(enrichment.parseResult);
+      if (!mounted) return;
+
+      _setHealthEnrichmentStatus(
+        _formatPulledBiometricsSummary(
+          enrichment.addedChannels,
+          enrichment.addedCalories,
+        ),
+        isError: false,
+      );
+
+      final snapshot = _buildSessionSnapshot();
+      if (widget.onActivityEnriched != null) {
+        await widget.onActivityEnriched!(
+          enrichment.parseResult.activity,
+          snapshot,
+        );
+      } else {
+        widget.onSessionEdited?.call(snapshot);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _setHealthEnrichmentStatus(
+        'Could not pull biometrics from Health: $e',
+        isError: true,
+      );
+    }
   }
 
   Future<void> _loadVisualInspectorData() async {
@@ -691,6 +872,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   displayGeometry: _displayGeometry,
                   isMapTilesAvailable: _isMapTilesAvailable,
                   unitSystem: widget.unitSystem,
+                  missingBiometricLabels: _missingBiometricLabels,
+                  isPullingHealthBiometrics: _isPullingHealthBiometrics,
+                  healthEnrichmentStatusMessage: _healthEnrichmentStatusMessage,
+                  healthEnrichmentStatusIsError: _healthEnrichmentStatusIsError,
+                  onPullHealthBiometrics: _pullBiometricsFromHealth,
                 ),
                 _EditTab(
                   titleController: _titleController,
@@ -718,6 +904,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                       _notifySessionEdited();
                     }
                   },
+                  canPullHealthBiometrics: _canPullHealthBiometrics,
+                  isPullingHealthBiometrics: _isPullingHealthBiometrics,
+                  healthEnrichmentStatusMessage: _healthEnrichmentStatusMessage,
+                  healthEnrichmentStatusIsError: _healthEnrichmentStatusIsError,
+                  onPullHealthBiometrics: _pullBiometricsFromHealth,
                   blendSources: widget.blendSources,
                   blendConfig: _blendConfig,
                   onBaseTimelineChanged: _onBaseTimelineChanged,
@@ -852,6 +1043,11 @@ class _OverviewTab extends StatelessWidget {
     required this.displayGeometry,
     required this.isMapTilesAvailable,
     required this.unitSystem,
+    required this.missingBiometricLabels,
+    required this.isPullingHealthBiometrics,
+    required this.healthEnrichmentStatusMessage,
+    required this.healthEnrichmentStatusIsError,
+    required this.onPullHealthBiometrics,
   });
 
   final Activity activity;
@@ -866,6 +1062,11 @@ class _OverviewTab extends StatelessWidget {
   final ActivityDisplayGeometry? displayGeometry;
   final bool? isMapTilesAvailable;
   final UnitSystem unitSystem;
+  final List<String> missingBiometricLabels;
+  final bool isPullingHealthBiometrics;
+  final String? healthEnrichmentStatusMessage;
+  final bool healthEnrichmentStatusIsError;
+  final VoidCallback onPullHealthBiometrics;
 
   @override
   Widget build(BuildContext context) {
@@ -986,7 +1187,106 @@ class _OverviewTab extends StatelessWidget {
             unitSystem: unitSystem,
           ),
         ],
+        if (missingBiometricLabels.isNotEmpty ||
+            healthEnrichmentStatusMessage != null) ...[
+          const SizedBox(height: 12),
+          _HealthBiometricsEnrichmentCard(
+            missingLabels: missingBiometricLabels,
+            isPulling: isPullingHealthBiometrics,
+            statusMessage: healthEnrichmentStatusMessage,
+            statusIsError: healthEnrichmentStatusIsError,
+            onPull: onPullHealthBiometrics,
+          ),
+        ],
       ],
+    );
+  }
+}
+
+class _HealthBiometricsEnrichmentCard extends StatelessWidget {
+  const _HealthBiometricsEnrichmentCard({
+    required this.missingLabels,
+    required this.isPulling,
+    required this.statusMessage,
+    required this.statusIsError,
+    required this.onPull,
+  });
+
+  final List<String> missingLabels;
+  final bool isPulling;
+  final String? statusMessage;
+  final bool statusIsError;
+  final VoidCallback onPull;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasMissing = missingLabels.isNotEmpty;
+
+    return Card(
+      key: const Key('overview-health-enrichment-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasMissing) ...[
+              Row(
+                children: [
+                  Icon(
+                    Icons.monitor_heart_outlined,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Missing ${missingLabels.join(', ')}',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Pull matching biometrics from on-device Health Connect / Apple Health without modifying your route or recorded distance.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                key: const Key('overview-pull-health-biometrics-button'),
+                onPressed: isPulling ? null : onPull,
+                icon: isPulling
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.favorite_outline),
+                label: Text(
+                  isPulling
+                      ? 'Pulling from Health...'
+                      : 'Pull Biometrics from Health',
+                ),
+              ),
+            ],
+            if (statusMessage != null) ...[
+              if (hasMissing) const SizedBox(height: 10),
+              Text(
+                statusMessage!,
+                key: const Key('health-enrichment-status-message'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: statusIsError
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1658,6 +1958,11 @@ class _EditTab extends StatelessWidget {
     required this.strippedChannels,
     required this.onToggleChannel,
     required this.onSportChanged,
+    required this.canPullHealthBiometrics,
+    required this.isPullingHealthBiometrics,
+    required this.healthEnrichmentStatusMessage,
+    required this.healthEnrichmentStatusIsError,
+    required this.onPullHealthBiometrics,
     this.blendSources,
     this.blendConfig,
     this.onBaseTimelineChanged,
@@ -1688,6 +1993,11 @@ class _EditTab extends StatelessWidget {
   final Set<StrippableChannel> strippedChannels;
   final void Function(StrippableChannel channel, bool keep) onToggleChannel;
   final ValueChanged<SportType?> onSportChanged;
+  final bool canPullHealthBiometrics;
+  final bool isPullingHealthBiometrics;
+  final String? healthEnrichmentStatusMessage;
+  final bool healthEnrichmentStatusIsError;
+  final VoidCallback onPullHealthBiometrics;
   final List<BlendSource>? blendSources;
   final BlendConfiguration? blendConfig;
   final ValueChanged<String?>? onBaseTimelineChanged;
@@ -1963,14 +2273,67 @@ class _EditTab extends StatelessWidget {
                       children: [
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                          child: Text(
-                            'These channels were not recorded in this Source File. You can add them from another Source File using Channel Blending.',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'These channels were not recorded in this Source File. You can pull matching biometrics from Health or add them from another Source File using Channel Blending.',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
                                       color: Theme.of(context)
                                           .colorScheme
                                           .onSurfaceVariant,
                                     ),
+                              ),
+                              if (canPullHealthBiometrics) ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'absent-channels-pull-health-biometrics-button',
+                                  ),
+                                  onPressed: isPullingHealthBiometrics
+                                      ? null
+                                      : onPullHealthBiometrics,
+                                  icon: isPullingHealthBiometrics
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.favorite_outline),
+                                  label: Text(
+                                    isPullingHealthBiometrics
+                                        ? 'Pulling from Health...'
+                                        : 'Pull Biometrics from Health',
+                                  ),
+                                ),
+                              ],
+                              if (healthEnrichmentStatusMessage != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  healthEnrichmentStatusMessage!,
+                                  key: const Key(
+                                    'absent-channels-health-status-message',
+                                  ),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: healthEnrichmentStatusIsError
+                                            ? Theme.of(context)
+                                                .colorScheme
+                                                .error
+                                            : Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                         for (final channel in absentChannels)

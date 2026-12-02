@@ -326,4 +326,38 @@ class CoreEngine {
   ) {
     return Isolate.run(() => assembleHealthWorkout(payload));
   }
+
+  /// Enriches [baseActivity] with missing Heart Rate, Cadence, and Calories
+  /// from on-device Health [payload] via [ChannelBlender] without clobbering
+  /// existing GPS, elevation, recorded distance, or already-present Channels.
+  static HealthEnrichmentResult enrichWithHealthBiometrics(
+    Activity baseActivity,
+    HealthBiometricsPayload payload, {
+    List<Diagnostic> baseDiagnostics = const [],
+    Duration edgeTolerance = HealthBiometricsEnricher.defaultEdgeTolerance,
+  }) {
+    return HealthBiometricsEnricher.enrich(
+      baseActivity,
+      payload,
+      baseDiagnostics: baseDiagnostics,
+      edgeTolerance: edgeTolerance,
+    );
+  }
+
+  /// Runs [enrichWithHealthBiometrics] in a background Dart isolate.
+  static Future<HealthEnrichmentResult> enrichWithHealthBiometricsInIsolate(
+    Activity baseActivity,
+    HealthBiometricsPayload payload, {
+    List<Diagnostic> baseDiagnostics = const [],
+    Duration edgeTolerance = HealthBiometricsEnricher.defaultEdgeTolerance,
+  }) {
+    return Isolate.run(
+      () => enrichWithHealthBiometrics(
+        baseActivity,
+        payload,
+        baseDiagnostics: baseDiagnostics,
+        edgeTolerance: edgeTolerance,
+      ),
+    );
+  }
 }

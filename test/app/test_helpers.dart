@@ -17,6 +17,10 @@ mixin NoOpHealthPortMixin implements PlatformIoPort {
       HealthPermissionStatus.unavailable;
 
   @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
   Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
     Duration lookback = const Duration(days: 30),
   }) async =>
@@ -27,6 +31,14 @@ mixin NoOpHealthPortMixin implements PlatformIoPort {
     HealthWorkoutSummary workout,
   ) async =>
       HealthWorkoutPayload(summary: workout);
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 }
 
 /// Default in-memory implementation of the Recent Sessions persistence methods
@@ -83,6 +95,10 @@ mixin InMemoryRecentSessionsPortMixin on Object
       HealthPermissionStatus.unavailable;
 
   @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
+      HealthPermissionStatus.unavailable;
+
+  @override
   Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
     Duration lookback = const Duration(days: 30),
   }) async =>
@@ -93,6 +109,14 @@ mixin InMemoryRecentSessionsPortMixin on Object
     HealthWorkoutSummary workout,
   ) async =>
       HealthWorkoutPayload(summary: workout);
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 }
 
 /// Opens the bottom-right Speed-Dial FAB on the home screen and taps [actionKey].
