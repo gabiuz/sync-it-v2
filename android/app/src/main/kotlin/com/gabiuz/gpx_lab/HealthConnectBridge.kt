@@ -4,9 +4,11 @@ import android.content.pm.PackageManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseRoute
 import androidx.health.connect.client.records.ExerciseRouteResult
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
@@ -22,6 +24,8 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +48,6 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             HealthPermission.getReadPermission(DistanceRecord::class),
             HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
             HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
-            HealthPermission.PERMISSION_READ_EXERCISE_ROUTE,
         )
 
         private val BIOMETRICS_PERMISSIONS: Set<String> = setOf(
@@ -59,7 +62,9 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionSet: Set<String> = REQUIRED_PERMISSIONS
     private var pendingRequireAllPermissions: Boolean = true
+    private var pendingRouteDeferred: CompletableDeferred<ExerciseRoute?>? = null
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
+    private lateinit var exerciseRouteLauncher: ActivityResultLauncher<String>
 
     fun registerActivityResultLauncher() {
         val contract = PermissionController.createRequestPermissionResultContract()
@@ -76,6 +81,13 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                 }
                 result.success(if (satisfied) "granted" else "denied")
             }
+        }
+        exerciseRouteLauncher = activity.registerForActivityResult(
+            ExerciseRouteRequestContract()
+        ) { route ->
+            val deferred = pendingRouteDeferred
+            pendingRouteDeferred = null
+            deferred?.complete(route)
         }
     }
 
@@ -102,8 +114,29 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
     }
 
     fun dispose() {
+        pendingRouteDeferred?.complete(null)
+        pendingRouteDeferred = null
         scope.cancel()
     }
+
+    private suspend fun requestExerciseRoute(sessionId: String): ExerciseRoute? =
+        withContext(Dispatchers.Main.immediate) {
+            pendingRouteDeferred?.complete(null)
+            val deferred = CompletableDeferred<ExerciseRoute?>()
+            pendingRouteDeferred = deferred
+            try {
+                exerciseRouteLauncher.launch(sessionId)
+                deferred.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } finally {
+                if (pendingRouteDeferred === deferred) {
+                    pendingRouteDeferred = null
+                }
+            }
+        }
 
     private suspend fun <T : Record> readAllRecords(
         client: HealthConnectClient,
@@ -223,7 +256,8 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                         val hasSteps = (aggregate?.get(StepsRecord.COUNT_TOTAL) ?: 0L) > 0L
                         val routeLocations = (session.exerciseRouteResult as? ExerciseRouteResult.Data)
                             ?.exerciseRoute?.route.orEmpty()
-                        val hasRoute = routeLocations.isNotEmpty()
+                        val hasRoute = routeLocations.isNotEmpty() ||
+                            session.exerciseRouteResult is ExerciseRouteResult.ConsentRequired
                         val hasElevation = routeLocations.any { it.altitude != null }
 
                         val channels = mutableListOf<String>()
@@ -289,18 +323,21 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                         ?.let { setOf(it) } ?: emptySet()
 
                     val routePoints = mutableListOf<Map<String, Any?>>()
-                    val routeResult = matchedSession?.exerciseRouteResult
-                    if (routeResult is ExerciseRouteResult.Data) {
-                        for (loc in routeResult.exerciseRoute.route) {
-                            routePoints.add(
-                                mapOf(
-                                    "timestampMs" to loc.time.toEpochMilli(),
-                                    "latitude" to loc.latitude,
-                                    "longitude" to loc.longitude,
-                                    "elevationMeters" to loc.altitude?.inMeters,
-                                )
+                    val routeLocations = when (val routeResult = matchedSession?.exerciseRouteResult) {
+                        is ExerciseRouteResult.Data -> routeResult.exerciseRoute.route
+                        is ExerciseRouteResult.ConsentRequired ->
+                            requestExerciseRoute(id)?.route.orEmpty()
+                        else -> emptyList()
+                    }
+                    for (loc in routeLocations) {
+                        routePoints.add(
+                            mapOf(
+                                "timestampMs" to loc.time.toEpochMilli(),
+                                "latitude" to loc.latitude,
+                                "longitude" to loc.longitude,
+                                "elevationMeters" to loc.altitude?.inMeters,
                             )
-                        }
+                        )
                     }
 
                     val hrSamples = readAllRecords(client, HeartRateRecord::class, window, originFilter)
