@@ -707,6 +707,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         if (mounted) setState(() => _isLoading = false);
         return;
       }
+      _validateIncomingFile(picked);
 
       final result = await _parsePickedFile(picked);
       if (!mounted) return;
@@ -845,6 +846,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
           _isLoading = false;
         });
         return null;
+      }
+      for (final file in pickedList) {
+        _validateIncomingFile(file);
       }
 
       final parsedList = await Future.wait(
