@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -23,12 +24,30 @@ class DevicePlatformIoPort implements PlatformIoPort {
     'com.gabiuz.gpx_lab/health',
   );
 
+  static const List<String> _supportedSourceExtensions = [
+    'gpx',
+    'tcx',
+    'fit',
+    'kml',
+  ];
+
+  // On Android, file_picker resolves FileType.custom extensions through
+  // MimeTypeMap.getMimeTypeFromExtension and drops any extension returning null.
+  // Android knows `.kml` (application/vnd.google-earth.kml+xml) but not `.gpx`,
+  // `.tcx`, or `.fit`, which causes SAF to grey out every GPX/TCX/FIT file.
+  // Using FileType.any on Android keeps all supported formats selectable while
+  // GpxLabApp validates extensions before parsing.
+  static bool get _useUnfilteredPicker =>
+      defaultTargetPlatform == TargetPlatform.android;
+
   @override
   Future<PickedSourceFile?> pickSourceFile() async {
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: const ['gpx', 'tcx', 'fit', 'kml'],
-    );
+    final file = _useUnfilteredPicker
+        ? await FilePicker.pickFile(type: FileType.any)
+        : await FilePicker.pickFile(
+            type: FileType.custom,
+            allowedExtensions: _supportedSourceExtensions,
+          );
     if (file == null) return null;
     final bytes = await file.readAsBytes();
     return PickedSourceFile(
@@ -39,10 +58,12 @@ class DevicePlatformIoPort implements PlatformIoPort {
 
   @override
   Future<List<PickedSourceFile>> pickMultipleSourceFiles() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['gpx', 'tcx', 'fit', 'kml'],
-    );
+    final files = _useUnfilteredPicker
+        ? await FilePicker.pickFiles(type: FileType.any)
+        : await FilePicker.pickFiles(
+            type: FileType.custom,
+            allowedExtensions: _supportedSourceExtensions,
+          );
     if (files.isEmpty) return const [];
     final picked = <PickedSourceFile>[];
     for (final file in files) {
