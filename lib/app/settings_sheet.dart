@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 
+import '../port/auth_port.dart';
+import 'account_sheet.dart';
 import 'activity_formatters.dart';
 
-/// Shows the minimal Settings bottom sheet for display units and app theme.
+/// Shows the Settings bottom sheet for account, display units, and app theme.
 Future<void> showSettingsSheet(
   BuildContext context, {
   required UnitSystem initialUnitSystem,
   required ThemeMode initialThemeMode,
   required ValueChanged<UnitSystem> onUnitSystemChanged,
   required ValueChanged<ThemeMode> onThemeModeChanged,
+  AuthPort? authPort,
 }) {
   var unitSystem = initialUnitSystem;
   var themeMode = initialThemeMode;
@@ -16,19 +19,24 @@ Future<void> showSettingsSheet(
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (sheetContext) {
       return StatefulBuilder(
         builder: (context, setSheetState) {
           final textTheme = Theme.of(context).textTheme;
           final colors = Theme.of(context).colorScheme;
           return SafeArea(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text('Settings', style: textTheme.titleLarge),
+                  if (authPort != null) ...[
+                    const SizedBox(height: 16),
+                    AccountSection(authPort: authPort, compact: true),
+                  ],
                   const SizedBox(height: 16),
                   Text('Display Units', style: textTheme.titleSmall),
                   const SizedBox(height: 4),

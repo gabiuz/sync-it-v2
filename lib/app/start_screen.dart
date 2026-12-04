@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
+import '../port/auth_port.dart';
+import 'account_sheet.dart';
 import 'activity_formatters.dart';
 import 'gpx_lab_brand_header.dart';
 import 'gpx_lab_theme.dart';
@@ -21,6 +23,8 @@ class StartScreen extends StatefulWidget {
     this.themeMode = ThemeMode.system,
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
+    this.authPort,
+    this.currentUser,
     this.isLoading = false,
     this.errorMessage,
   });
@@ -37,6 +41,8 @@ class StartScreen extends StatefulWidget {
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
+  final AuthPort? authPort;
+  final AuthUser? currentUser;
   final bool isLoading;
   final String? errorMessage;
 
@@ -131,7 +137,14 @@ class _StartScreenState extends State<StartScreen>
       initialThemeMode: widget.themeMode,
       onUnitSystemChanged: widget.onUnitSystemChanged ?? (_) {},
       onThemeModeChanged: widget.onThemeModeChanged ?? (_) {},
+      authPort: widget.authPort,
     );
+  }
+
+  void _openAccount() {
+    final authPort = widget.authPort;
+    if (authPort == null) return;
+    showAccountSheet(context, authPort: authPort);
   }
 
   @override
@@ -170,6 +183,28 @@ class _StartScreenState extends State<StartScreen>
                   tooltip: 'Clear History',
                   onPressed: widget.isLoading ? null : _confirmClearHistory,
                   icon: const Icon(Icons.delete_sweep_outlined),
+                ),
+              if (widget.authPort != null)
+                IconButton(
+                  key: const Key('account-button'),
+                  tooltip: widget.currentUser != null
+                      ? 'Account (${widget.currentUser!.label})'
+                      : 'Sign in',
+                  onPressed: _openAccount,
+                  icon: widget.currentUser != null
+                      ? CircleAvatar(
+                          radius: 13,
+                          backgroundColor: colors.primaryContainer,
+                          foregroundColor: colors.onPrimaryContainer,
+                          child: Text(
+                            widget.currentUser!.initials,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colors.onPrimaryContainer,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        )
+                      : const Icon(Icons.account_circle_outlined),
                 ),
               IconButton(
                 key: const Key('settings-button'),

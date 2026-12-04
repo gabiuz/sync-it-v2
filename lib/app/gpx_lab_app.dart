@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
+import '../port/auth_port.dart';
 import '../port/device_platform_io_port.dart';
+import '../port/firebase_auth_port.dart';
 import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
 import 'gpx_lab_theme.dart';
@@ -16,9 +18,11 @@ class GpxLabApp extends StatefulWidget {
   const GpxLabApp({
     super.key,
     this.platformIoPort,
+    this.authPort,
   });
 
   final PlatformIoPort? platformIoPort;
+  final AuthPort? authPort;
 
   @override
   State<GpxLabApp> createState() => _GpxLabAppState();
@@ -27,6 +31,39 @@ class GpxLabApp extends StatefulWidget {
 class _GpxLabAppState extends State<GpxLabApp> {
   UnitSystem _unitSystem = UnitSystem.metric;
   ThemeMode _themeMode = ThemeMode.system;
+  late AuthPort _authPort;
+  AuthUser? _currentUser;
+  StreamSubscription<AuthUser?>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _bindAuthPort(widget.authPort ?? FirebaseAuthPort.createDefault());
+  }
+
+  @override
+  void didUpdateWidget(covariant GpxLabApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.authPort != widget.authPort) {
+      _bindAuthPort(widget.authPort ?? FirebaseAuthPort.createDefault());
+    }
+  }
+
+  void _bindAuthPort(AuthPort port) {
+    _authSub?.cancel();
+    _authPort = port;
+    _currentUser = port.currentUser;
+    _authSub = port.authStateChanges.listen((user) {
+      if (!mounted) return;
+      setState(() => _currentUser = user);
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +74,8 @@ class _GpxLabAppState extends State<GpxLabApp> {
       darkTheme: GpxLabTheme.dark(),
       home: _GpxLabShell(
         platformIoPort: widget.platformIoPort ?? const DevicePlatformIoPort(),
+        authPort: _authPort,
+        currentUser: _currentUser,
         unitSystem: _unitSystem,
         themeMode: _themeMode,
         onUnitSystemChanged: (units) => setState(() => _unitSystem = units),
@@ -49,6 +88,8 @@ class _GpxLabAppState extends State<GpxLabApp> {
 class _GpxLabShell extends StatefulWidget {
   const _GpxLabShell({
     required this.platformIoPort,
+    required this.authPort,
+    required this.currentUser,
     required this.unitSystem,
     required this.themeMode,
     required this.onUnitSystemChanged,
@@ -56,6 +97,8 @@ class _GpxLabShell extends StatefulWidget {
   });
 
   final PlatformIoPort platformIoPort;
+  final AuthPort authPort;
+  final AuthUser? currentUser;
   final UnitSystem unitSystem;
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem> onUnitSystemChanged;
@@ -1029,6 +1072,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         themeMode: widget.themeMode,
         onUnitSystemChanged: widget.onUnitSystemChanged,
         onThemeModeChanged: widget.onThemeModeChanged,
+        authPort: widget.authPort,
+        currentUser: widget.currentUser,
         isLoading: _isLoading,
         errorMessage: _errorMessage,
       );
@@ -1048,6 +1093,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       initialStitchParts: _stitchParts,
       initialStitchConfig: _stitchConfig,
       platformIoPort: widget.platformIoPort,
+      authPort: widget.authPort,
       unitSystem: widget.unitSystem,
       themeMode: widget.themeMode,
       onUnitSystemChanged: widget.onUnitSystemChanged,

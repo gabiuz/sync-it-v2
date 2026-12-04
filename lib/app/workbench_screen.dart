@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
+import '../port/auth_port.dart';
 import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
 import 'channel_charts_section.dart';
@@ -36,6 +37,7 @@ class WorkbenchScreen extends StatefulWidget {
     required this.initialResult,
     required this.sourceFileName,
     required this.platformIoPort,
+    this.authPort,
     required this.onClose,
     this.initialEdit,
     this.onSessionEdited,
@@ -55,6 +57,7 @@ class WorkbenchScreen extends StatefulWidget {
   final ParseResult initialResult;
   final String sourceFileName;
   final PlatformIoPort platformIoPort;
+  final AuthPort? authPort;
   final VoidCallback onClose;
   final ActivityEdit? initialEdit;
   final ValueChanged<WorkbenchSessionSnapshot>? onSessionEdited;
@@ -847,6 +850,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                 initialThemeMode: widget.themeMode,
                 onUnitSystemChanged: (u) => widget.onUnitSystemChanged?.call(u),
                 onThemeModeChanged: (m) => widget.onThemeModeChanged?.call(m),
+                authPort: widget.authPort,
               );
             },
           ),

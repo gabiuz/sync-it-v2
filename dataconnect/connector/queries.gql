@@ -1,0 +1,9 @@
+query GetCurrentUser @auth(level: USER) {
+  user(key: { uid_expr: "auth.uid" }) {
+    uid
+    email
+    displayName
+    createdAt
+    updatedAt
+  }
+}

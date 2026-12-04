@@ -41,6 +41,10 @@ dependencies:
   flutter_map: ^8.3.2
   latlong2: ^0.10.1
   url_launcher: ^6.3.3
+  firebase_core: ^5.2.0
+  firebase_data_connect: ^0.4.2
+  firebase_auth: ^7.1.0
+  google_sign_in: ^7.2.0
 
 dev_dependencies:
   flutter_test:

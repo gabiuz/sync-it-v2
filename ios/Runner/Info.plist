@@ -164,6 +164,21 @@
 			</dict>
 		</dict>
 	</array>
+	<key>GIDClientID</key>
+	<string>954914179392-kt91l3ca42ku0kkrej962m6lj8hmn3rk.apps.googleusercontent.com</string>
+	<key>GIDServerClientID</key>
+	<string>954914179392-jp9vf11e88o4f3kuc00f0muiqn96fmt2.apps.googleusercontent.com</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.954914179392-kt91l3ca42ku0kkrej962m6lj8hmn3rk</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSHealthShareUsageDescription</key>

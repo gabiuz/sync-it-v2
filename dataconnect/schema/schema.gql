@@ -1,0 +1,7 @@
+type User @table(key: "uid") {
+  uid: String! @default(expr: "auth.uid")
+  email: String @unique
+  displayName: String @col(dataType: "varchar(100)")
+  createdAt: Timestamp! @default(expr: "request.time")
+  updatedAt: Timestamp! @default(expr: "request.time")
+}
