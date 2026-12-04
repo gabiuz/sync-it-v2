@@ -5,6 +5,7 @@ import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
 import 'channel_charts_section.dart';
 import 'lap_table_card.dart';
+import 'quick_guide_sheet.dart';
 import 'route_map_card.dart';
 import 'settings_sheet.dart';
 
@@ -50,6 +51,7 @@ class WorkbenchScreen extends StatefulWidget {
     this.themeMode = ThemeMode.system,
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
+    this.onReplayOnboarding,
   });
 
   final ParseResult initialResult;
@@ -73,6 +75,7 @@ class WorkbenchScreen extends StatefulWidget {
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
+  final VoidCallback? onReplayOnboarding;
 
   @override
   State<WorkbenchScreen> createState() => _WorkbenchScreenState();
@@ -847,6 +850,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                 initialThemeMode: widget.themeMode,
                 onUnitSystemChanged: (u) => widget.onUnitSystemChanged?.call(u),
                 onThemeModeChanged: (m) => widget.onThemeModeChanged?.call(m),
+                onOpenQuickGuide: () => showQuickGuideSheet(context),
+                onReplayOnboarding: widget.onReplayOnboarding,
               );
             },
           ),

@@ -4,6 +4,7 @@ import '../core/core_engine.dart';
 import 'activity_formatters.dart';
 import 'gpx_lab_brand_header.dart';
 import 'gpx_lab_theme.dart';
+import 'quick_guide_sheet.dart';
 import 'settings_sheet.dart';
 
 class StartScreen extends StatefulWidget {
@@ -21,6 +22,7 @@ class StartScreen extends StatefulWidget {
     this.themeMode = ThemeMode.system,
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
+    this.onReplayOnboarding,
     this.isLoading = false,
     this.errorMessage,
   });
@@ -37,6 +39,7 @@ class StartScreen extends StatefulWidget {
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
+  final VoidCallback? onReplayOnboarding;
   final bool isLoading;
   final String? errorMessage;
 
@@ -103,7 +106,7 @@ class _StartScreenState extends State<StartScreen>
           key: const Key('clear-history-dialog'),
           title: const Text('Clear History?'),
           content: const Text(
-            'This removes all Recent Sessions and deletes their cached local files.',
+            'This removes all saved activities from Activity History and deletes their cached local files.',
           ),
           actions: [
             TextButton(
@@ -131,6 +134,8 @@ class _StartScreenState extends State<StartScreen>
       initialThemeMode: widget.themeMode,
       onUnitSystemChanged: widget.onUnitSystemChanged ?? (_) {},
       onThemeModeChanged: widget.onThemeModeChanged ?? (_) {},
+      onOpenQuickGuide: () => showQuickGuideSheet(context),
+      onReplayOnboarding: widget.onReplayOnboarding,
     );
   }
 
@@ -171,6 +176,12 @@ class _StartScreenState extends State<StartScreen>
                   onPressed: widget.isLoading ? null : _confirmClearHistory,
                   icon: const Icon(Icons.delete_sweep_outlined),
                 ),
+              IconButton(
+                key: const Key('help-button'),
+                tooltip: 'Quick Guide',
+                onPressed: () => showQuickGuideSheet(context),
+                icon: const Icon(Icons.help_outline),
+              ),
               IconButton(
                 key: const Key('settings-button'),
                 tooltip: 'Settings',
@@ -256,7 +267,7 @@ class _StartScreenState extends State<StartScreen>
             child: Row(
               children: [
                 Text(
-                  'Recent Sessions',
+                  'Recent Activities',
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: colors.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
