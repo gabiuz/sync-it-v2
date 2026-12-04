@@ -104,6 +104,7 @@ void main() {
     );
 
     await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+    await tester.pumpAndSettle();
 
     // Start screen
     expect(find.text('GPX Lab'), findsOneWidget);

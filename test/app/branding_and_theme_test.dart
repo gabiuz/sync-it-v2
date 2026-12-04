@@ -1,9 +1,9 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/channel_charts_section.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/app/gpx_lab_assets.dart';
 import 'package:gpx_lab/app/gpx_lab_brand_header.dart';
 import 'package:gpx_lab/app/gpx_lab_theme.dart';
 import 'package:gpx_lab/core/core_engine.dart';
@@ -11,8 +11,10 @@ import 'package:gpx_lab/port/platform_io_port.dart';
 
 import 'test_helpers.dart';
 
-class _IdleFakePort with NoOpHealthPortMixin implements PlatformIoPort {
-  const _IdleFakePort();
+class _IdleFakePort
+    with NoOpHealthPortMixin, InMemoryAppPreferencesPortMixin
+    implements PlatformIoPort {
+  _IdleFakePort();
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => null;
@@ -76,6 +78,42 @@ class _IdleFakePort with NoOpHealthPortMixin implements PlatformIoPort {
 }
 
 void main() {
+  group('GpxLabAssets', () {
+    testWidgets(
+      'every bundled asset in GpxLabAssets resolves as a valid SVG from rootBundle',
+      (tester) async {
+        expect(GpxLabAssets.allBundledAssets, isNotEmpty);
+        expect(GpxLabAssets.allBundledAssets, contains(GpxLabAssets.logo));
+        expect(GpxLabAssets.allBundledAssets, contains(GpxLabAssets.logoDark));
+        expect(GpxLabAssets.onboardingDir, 'assets/onboarding/');
+
+        for (final assetPath in GpxLabAssets.allBundledAssets) {
+          final svg = await rootBundle.loadString(assetPath);
+          expect(svg.length, greaterThan(128), reason: '$assetPath should not be empty');
+          expect(svg.trimLeft().startsWith('<svg'), isTrue, reason: '$assetPath must start with <svg');
+          expect(svg, contains('</svg>'), reason: '$assetPath must be a complete SVG document');
+        }
+      },
+    );
+
+    testWidgets('GpxLabLogoMark renders cleanly in both light and dark themes', (tester) async {
+      for (final theme in [GpxLabTheme.light(), GpxLabTheme.dark()]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const Scaffold(
+              body: Center(child: GpxLabLogoMark(size: 72)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(GpxLabLogoMark), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  });
+
   group('GpxLabTheme & GpxLabBrandColors', () {
     test('builds light and dark Material 3 themes seeded with #1D63ED and cool-slate surfaces', () {
       final light = GpxLabTheme.light();
@@ -187,62 +225,103 @@ void main() {
   });
 
   group('GpxLabApp & GpxLabBrandHeader', () {
-    testWidgets('GpxLabApp applies GPX Lab title, centralized theme, and brand header on Start screen', (tester) async {
-      await tester.pumpWidget(
-        const GpxLabApp(platformIoPort: _IdleFakePort()),
-      );
-      await tester.pumpAndSettle();
+    testWidgets(
+      'GpxLabApp renders mascot-first logo in StartScreen AppBar and brand header across light and dark modes',
+      (tester) async {
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: _IdleFakePort()),
+        );
+        await tester.pumpAndSettle();
 
-      final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-      expect(app.title, 'GPX Lab');
-      expect(app.theme?.colorScheme.primary, const Color(0xFF1D63ED));
-      expect(app.darkTheme?.colorScheme.surface, const Color(0xFF0B1120));
+        final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+        expect(app.title, 'GPX Lab');
+        expect(app.theme?.colorScheme.primary, const Color(0xFF1D63ED));
+        expect(app.darkTheme?.colorScheme.surface, const Color(0xFF0B1120));
 
-      expect(find.byType(GpxLabBrandHeader), findsOneWidget);
-      expect(find.byKey(const Key('brand-header')), findsOneWidget);
-      expect(find.byKey(const Key('brand-logo-slot')), findsOneWidget);
-      expect(find.byKey(const Key('brand-persona-slot')), findsOneWidget);
-      expect(find.text('GPX Lab'), findsOneWidget);
-    });
-
-    testWidgets('GpxLabBrandHeader provides drop-in slots for custom logo and character/persona', (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: GpxLabTheme.light(),
-          home: const Scaffold(
-            body: GpxLabBrandHeader(),
+        expect(find.byType(GpxLabBrandHeader), findsOneWidget);
+        expect(find.byKey(const Key('brand-header')), findsOneWidget);
+        expect(find.byKey(const Key('brand-logo-slot')), findsOneWidget);
+        expect(find.byKey(const Key('brand-logo-mark')), findsOneWidget);
+        expect(find.byKey(const Key('brand-persona-slot')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byKey(const Key('app-bar-brand-logo')),
           ),
-        ),
-      );
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byIcon(Icons.route_rounded),
+          ),
+          findsNothing,
+        );
+        expect(find.text('GPX Lab'), findsOneWidget);
+        expect(tester.takeException(), isNull);
 
-      expect(find.byKey(const Key('brand-logo-placeholder')), findsOneWidget);
-      expect(find.byKey(const Key('brand-persona-placeholder')), findsOneWidget);
+        // Switch to Dark theme via Settings and verify mascot logo stays clean.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Dark'));
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.text('Dark'))).pop();
+        await tester.pumpAndSettle();
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: GpxLabTheme.light(),
-          home: const Scaffold(
-            body: GpxLabBrandHeader(
-              logo: SizedBox(
-                key: Key('custom-brand-logo'),
-                width: 56,
-                height: 56,
+        expect(find.byKey(const Key('brand-logo-mark')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byKey(const Key('app-bar-brand-logo')),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'GpxLabBrandHeader renders mascot-first default logo in light and dark themes and supports custom logo override',
+      (tester) async {
+        for (final theme in [GpxLabTheme.light(), GpxLabTheme.dark()]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: const Scaffold(
+                body: GpxLabBrandHeader(),
               ),
-              persona: SizedBox(
-                key: Key('custom-brand-persona'),
-                width: 48,
-                height: 48,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('brand-logo-slot')), findsOneWidget);
+          expect(find.byKey(const Key('brand-logo-mark')), findsOneWidget);
+          expect(find.byKey(const Key('brand-logo-placeholder')), findsNothing);
+          expect(find.byKey(const Key('brand-persona-slot')), findsNothing);
+          expect(tester.takeException(), isNull);
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: GpxLabTheme.light(),
+            home: const Scaffold(
+              body: GpxLabBrandHeader(
+                logo: SizedBox(
+                  key: Key('custom-brand-logo'),
+                  width: 56,
+                  height: 56,
+                ),
               ),
             ),
           ),
-        ),
-      );
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('custom-brand-logo')), findsOneWidget);
-      expect(find.byKey(const Key('custom-brand-persona')), findsOneWidget);
-      expect(find.byKey(const Key('brand-logo-placeholder')), findsNothing);
-      expect(find.byKey(const Key('brand-persona-placeholder')), findsNothing);
-      expect(find.text('GPX Lab'), findsOneWidget);
-    });
+        expect(find.byKey(const Key('custom-brand-logo')), findsOneWidget);
+        expect(find.byKey(const Key('brand-logo-mark')), findsNothing);
+        expect(find.byKey(const Key('brand-persona-slot')), findsNothing);
+        expect(find.text('GPX Lab'), findsOneWidget);
+      },
+    );
   });
 }

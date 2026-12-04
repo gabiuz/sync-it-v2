@@ -1,20 +1,30 @@
 import 'package:flutter/material.dart';
 
+import '../port/auth_port.dart';
+import 'account_sheet.dart';
 import 'activity_formatters.dart';
 
-/// Shows the minimal Settings bottom sheet for display units and app theme.
+/// Shows the Settings bottom sheet for display units, app theme, and optional
+/// Help & Setup actions.
 Future<void> showSettingsSheet(
   BuildContext context, {
   required UnitSystem initialUnitSystem,
   required ThemeMode initialThemeMode,
   required ValueChanged<UnitSystem> onUnitSystemChanged,
   required ValueChanged<ThemeMode> onThemeModeChanged,
+  VoidCallback? onOpenQuickGuide,
+  VoidCallback? onReplayOnboarding,
+  AuthPort? authPort,
 }) {
   var unitSystem = initialUnitSystem;
   var themeMode = initialThemeMode;
+  final hasHelpActions =
+      onOpenQuickGuide != null || onReplayOnboarding != null;
 
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     showDragHandle: true,
     builder: (sheetContext) {
       return StatefulBuilder(
@@ -22,7 +32,7 @@ Future<void> showSettingsSheet(
           final textTheme = Theme.of(context).textTheme;
           final colors = Theme.of(context).colorScheme;
           return SafeArea(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -88,6 +98,39 @@ Future<void> showSettingsSheet(
                       onThemeModeChanged(next);
                     },
                   ),
+                  if (hasHelpActions) ...[
+                    const Divider(height: 28),
+                    Text('Help & Setup', style: textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    if (onOpenQuickGuide != null)
+                      ListTile(
+                        key: const Key('settings-quick-guide-button'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.help_outline),
+                        title: const Text('Quick Guide'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          onOpenQuickGuide();
+                        },
+                      ),
+                    if (onReplayOnboarding != null)
+                      ListTile(
+                        key: const Key('settings-replay-onboarding-button'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.replay_outlined),
+                        title: const Text('Run Setup Wizard Again'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          onReplayOnboarding();
+                        },
+                      ),
+                  ],
+                  if (authPort != null) ...[
+                    const Divider(height: 28),
+                    AccountSection(authPort: authPort, compact: true),
+                  ],
                 ],
               ),
             ),

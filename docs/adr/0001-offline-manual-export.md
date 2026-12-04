@@ -1,6 +1,6 @@
-# Offline-Only Manual File Export (No Strava API Integration)
+# Offline-First Manual File Export (No Strava Uploads API)
 
-GPX Lab exports edited GPX, TCX, FIT, and KML files locally for manual upload or sharing rather than integrating with the Strava Uploads API. This keeps the app 100% offline with zero backend, OAuth setup, API policy risk, or platform lock-in, and works with any destination platform.
+GPX Lab exports edited GPX, TCX, FIT, and KML files locally for manual upload or sharing rather than integrating with the Strava Uploads API. This keeps core activity editing and export 100% offline with zero third-party OAuth setup, API policy risk, or platform lock-in, and works with any destination platform.
 
 ## Consequences
 
