@@ -9,7 +9,12 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
   private let methodChannelName = "com.gabiuz.gpx_lab/incoming_files"
   private let eventChannelName = "com.gabiuz.gpx_lab/incoming_files_events"
   private let supportedExtensions: Set<String> = ["gpx", "tcx", "fit", "kml"]
+  private let maxIncomingFiles = 20
+  private let maxIncomingFileBytes = 50 * 1024 * 1024 // 50 MB
+  private let initialReadTimeoutSeconds: TimeInterval = 15.0
 
+  private let ioQueue = DispatchQueue(label: "com.gabiuz.gpx_lab.incoming_io", qos: .userInitiated)
+  private let initialGroup = DispatchGroup()
   private var initialBatch: [String: Any]?
   private var eventSink: FlutterEventSink?
   private var isRegistered = false
@@ -23,10 +28,29 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
       binaryMessenger: messenger
     )
     methodChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(nil)
+        return
+      }
       if call.method == "getInitialIncomingSources" {
-        let payload = self?.initialBatch
-        self?.initialBatch = nil
-        result(payload)
+        var didRespond = false
+        let timeoutWork = DispatchWorkItem {
+          guard !didRespond else { return }
+          didRespond = true
+          result(nil)
+        }
+        DispatchQueue.main.asyncAfter(
+          deadline: .now() + self.initialReadTimeoutSeconds,
+          execute: timeoutWork
+        )
+        self.initialGroup.notify(queue: .main) {
+          timeoutWork.cancel()
+          guard !didRespond else { return }
+          didRespond = true
+          let payload = self.initialBatch
+          self.initialBatch = nil
+          result(payload)
+        }
       } else {
         result(FlutterMethodNotImplemented)
       }
@@ -40,12 +64,58 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
   }
 
   func handleIncomingUrls(_ urls: [URL]) {
-    guard let batch = extractBatch(from: urls) else { return }
-    if let sink = eventSink {
-      sink(batch)
-    } else {
-      initialBatch = batch
+    guard !urls.isEmpty else { return }
+    let hasActiveSink = (eventSink != nil)
+    let group = initialGroup
+    if !hasActiveSink {
+      group.enter()
     }
+    ioQueue.async { [weak self] in
+      guard let self else {
+        if !hasActiveSink {
+          group.leave()
+        }
+        return
+      }
+      let batch = self.extractBatch(from: urls)
+      DispatchQueue.main.async {
+        if let batch {
+          if let sink = self.eventSink {
+            sink(batch)
+          } else {
+            self.mergeInitialBatch(batch)
+          }
+        }
+        if !hasActiveSink {
+          group.leave()
+        }
+      }
+    }
+  }
+
+  private func mergeInitialBatch(_ batch: [String: Any]) {
+    guard var existing = initialBatch else {
+      initialBatch = batch
+      return
+    }
+    var existingFiles = (existing["files"] as? [[String: Any]]) ?? []
+    var existingErrors = (existing["errors"] as? [String]) ?? []
+    let newFiles = (batch["files"] as? [[String: Any]]) ?? []
+    let newErrors = (batch["errors"] as? [String]) ?? []
+    existingErrors.append(contentsOf: newErrors)
+
+    let remainingCapacity = max(0, maxIncomingFiles - existingFiles.count)
+    if newFiles.count > remainingCapacity {
+      existingFiles.append(contentsOf: newFiles.prefix(remainingCapacity))
+      existingErrors.append(
+        "Too many shared files. GPX Lab supports up to \(maxIncomingFiles) files at once."
+      )
+    } else {
+      existingFiles.append(contentsOf: newFiles)
+    }
+    existing["files"] = existingFiles
+    existing["errors"] = existingErrors
+    initialBatch = existing
   }
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -60,6 +130,15 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
 
   private func extractBatch(from urls: [URL]) -> [String: Any]? {
     guard !urls.isEmpty else { return nil }
+    if urls.count > maxIncomingFiles {
+      return [
+        "files": [[String: Any]](),
+        "errors": [
+          "Too many shared files (\(urls.count)). GPX Lab supports up to \(maxIncomingFiles) files at once."
+        ]
+      ]
+    }
+
     var files: [[String: Any]] = []
     var errors: [String] = []
 
@@ -80,8 +159,18 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
         }
       }
 
+      if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+         let fileSize = values.fileSize,
+         fileSize > maxIncomingFileBytes {
+        errors.append("Shared file \"\(fileName)\" exceeds the 50 MB size limit.")
+        continue
+      }
+
       do {
-        let data = try Data(contentsOf: url)
+        guard let data = try readBoundedData(from: url, maxBytes: maxIncomingFileBytes) else {
+          errors.append("Shared file \"\(fileName)\" exceeds the 50 MB size limit.")
+          continue
+        }
         files.append([
           "fileName": fileName,
           "bytes": FlutterStandardTypedData(bytes: data)
@@ -98,6 +187,18 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
       "files": files,
       "errors": errors
     ]
+  }
+
+  private func readBoundedData(from url: URL, maxBytes: Int) throws -> Data? {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer {
+      try? handle.close()
+    }
+    let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+    if data.count > maxBytes {
+      return nil
+    }
+    return data
   }
 }
 
@@ -134,6 +235,10 @@ final class HealthKitBridge {
 
   private let channelName = "com.gabiuz.gpx_lab/health"
   private let healthStore = HKHealthStore()
+  private let maxSamplesPerQuery = 100_000
+  private let maxRoutePoints = 100_000
+  private let maxTimeSpanMs: Int = 7 * 24 * 60 * 60 * 1000 // 7 days
+  private let queryTimeoutSeconds: TimeInterval = 30.0
   private var isRegistered = false
 
   private var readTypes: Set<HKObjectType> {
@@ -192,7 +297,12 @@ final class HealthKitBridge {
       case "listRecentWorkouts":
         let args = call.arguments as? [String: Any]
         let lookbackDays = (args?["lookbackDays"] as? Int) ?? 30
-        self.handleListRecentWorkouts(lookbackDays: max(1, min(365, lookbackDays)), result: result)
+        let limit = (args?["limit"] as? Int) ?? 50
+        self.handleListRecentWorkouts(
+          lookbackDays: max(1, min(365, lookbackDays)),
+          limit: max(1, min(200, limit)),
+          result: result
+        )
       case "readWorkoutPayload":
         self.handleReadWorkoutPayload(arguments: call.arguments, result: result)
       case "readBiometrics":
@@ -211,14 +321,24 @@ final class HealthKitBridge {
       result("unavailable")
       return
     }
-    healthStore.requestAuthorization(toShare: [], read: types) { success, _ in
+    healthStore.requestAuthorization(toShare: [], read: types) { success, error in
       DispatchQueue.main.async {
+        if let error {
+          result(
+            FlutterError(
+              code: "HEALTH_PERMISSION_ERROR",
+              message: error.localizedDescription,
+              details: nil
+            )
+          )
+          return
+        }
         result(success ? "granted" : "denied")
       }
     }
   }
 
-  private func handleListRecentWorkouts(lookbackDays: Int, result: @escaping FlutterResult) {
+  private func handleListRecentWorkouts(lookbackDays: Int, limit: Int, result: @escaping FlutterResult) {
     guard HKHealthStore.isHealthDataAvailable() else {
       result([])
       return
@@ -229,27 +349,96 @@ final class HealthKitBridge {
     let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
     let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
 
+    let stateLock = NSLock()
+    var didFinish = false
+    var activeQueries: [HKQuery] = []
+
+    func trackQuery(_ q: HKQuery) -> Bool {
+      stateLock.lock()
+      if didFinish {
+        stateLock.unlock()
+        return false
+      }
+      activeQueries.append(q)
+      stateLock.unlock()
+      healthStore.execute(q)
+      return true
+    }
+
+    func finishOnce(_ value: Any?) {
+      stateLock.lock()
+      if didFinish {
+        stateLock.unlock()
+        return
+      }
+      didFinish = true
+      let queriesToStop = activeQueries
+      stateLock.unlock()
+      if value is FlutterError {
+        for q in queriesToStop {
+          healthStore.stop(q)
+        }
+      }
+      DispatchQueue.main.async {
+        result(value)
+      }
+    }
+
+    let timeoutWork = DispatchWorkItem {
+      finishOnce(
+        FlutterError(
+          code: "HEALTH_TIMEOUT",
+          message: "Reading Apple Health workouts timed out.",
+          details: nil
+        )
+      )
+    }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(
+      deadline: .now() + queryTimeoutSeconds,
+      execute: timeoutWork
+    )
+
     let query = HKSampleQuery(
       sampleType: HKObjectType.workoutType(),
       predicate: predicate,
-      limit: 50,
+      limit: limit,
       sortDescriptors: [sort]
-    ) { _, samples, error in
+    ) { [weak self] _, samples, error in
+      guard let self else {
+        timeoutWork.cancel()
+        finishOnce([])
+        return
+      }
       if let error {
-        DispatchQueue.main.async {
-          result(FlutterError(code: "HEALTH_READ_ERROR", message: error.localizedDescription, details: nil))
-        }
+        timeoutWork.cancel()
+        finishOnce(FlutterError(code: "HEALTH_READ_ERROR", message: error.localizedDescription, details: nil))
         return
       }
 
       let workouts = (samples as? [HKWorkout]) ?? []
-      let listGroup = DispatchGroup()
-      let listLock = NSLock()
-      var serialized = Array<[String: Any]?>(repeating: nil, count: workouts.count)
+      if workouts.isEmpty {
+        timeoutWork.cancel()
+        finishOnce([[String: Any]]())
+        return
+      }
 
-      for (index, workout) in workouts.enumerated() {
-        listGroup.enter()
-        self.detectAvailableChannels(for: workout) { channels in
+      var serialized = Array<[String: Any]?>(repeating: nil, count: workouts.count)
+      var nextIndex = 0
+      var remaining = workouts.count
+      let maxConcurrentProbes = 4
+
+      func scheduleNext() {
+        stateLock.lock()
+        if didFinish || nextIndex >= workouts.count {
+          stateLock.unlock()
+          return
+        }
+        let index = nextIndex
+        nextIndex += 1
+        stateLock.unlock()
+
+        let workout = workouts[index]
+        self.detectAvailableChannels(for: workout, trackQuery: trackQuery) { channels in
           let distanceMeters = workout.totalDistance?.doubleValue(for: .meter())
           let calories = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
           var map: [String: Any] = [
@@ -266,23 +455,35 @@ final class HealthKitBridge {
           if let calories {
             map["calories"] = Int(calories.rounded())
           }
-          listLock.lock()
+
+          stateLock.lock()
           serialized[index] = map
-          listLock.unlock()
-          listGroup.leave()
+          remaining -= 1
+          let allDone = (remaining == 0)
+          let resultItems = allDone ? serialized.compactMap { $0 } : nil
+          stateLock.unlock()
+
+          if let resultItems {
+            timeoutWork.cancel()
+            finishOnce(resultItems)
+          } else {
+            scheduleNext()
+          }
         }
       }
 
-      listGroup.notify(queue: .main) {
-        result(serialized.compactMap { $0 })
+      let initialWorkers = min(maxConcurrentProbes, workouts.count)
+      for _ in 0..<initialWorkers {
+        scheduleNext()
       }
     }
 
-    healthStore.execute(query)
+    _ = trackQuery(query)
   }
 
   private func detectAvailableChannels(
     for workout: HKWorkout,
+    trackQuery: @escaping (HKQuery) -> Bool,
     completion: @escaping ([String]) -> Void
   ) {
     let group = DispatchGroup()
@@ -306,15 +507,19 @@ final class HealthKitBridge {
       predicate: HKQuery.predicateForObjects(from: workout),
       limit: 1,
       sortDescriptors: nil
-    ) { _, samples, _ in
-      if let samples, !samples.isEmpty {
+    ) { _, samples, error in
+      if let nsError = error as NSError? {
+        NSLog("GPX Lab HealthKit route probe failed: domain=%@ code=%d", nsError.domain, nsError.code)
+      } else if let samples, !samples.isEmpty {
         lock.lock()
         channels.append("gps")
         lock.unlock()
       }
       group.leave()
     }
-    healthStore.execute(routeQuery)
+    if !trackQuery(routeQuery) {
+      group.leave()
+    }
 
     // Check Heart Rate presence.
     if let hrType = HKObjectType.quantityType(forIdentifier: .heartRate) {
@@ -324,15 +529,19 @@ final class HealthKitBridge {
         predicate: timePredicate,
         limit: 1,
         sortDescriptors: nil
-      ) { _, samples, _ in
-        if let samples, !samples.isEmpty {
+      ) { _, samples, error in
+        if let nsError = error as NSError? {
+          NSLog("GPX Lab HealthKit heartRate probe failed: domain=%@ code=%d", nsError.domain, nsError.code)
+        } else if let samples, !samples.isEmpty {
           lock.lock()
           channels.append("heartRate")
           lock.unlock()
         }
         group.leave()
       }
-      healthStore.execute(hrQuery)
+      if !trackQuery(hrQuery) {
+        group.leave()
+      }
     }
 
     // Check Step/Cadence presence.
@@ -343,15 +552,19 @@ final class HealthKitBridge {
         predicate: timePredicate,
         limit: 1,
         sortDescriptors: nil
-      ) { _, samples, _ in
-        if let samples, !samples.isEmpty {
+      ) { _, samples, error in
+        if let nsError = error as NSError? {
+          NSLog("GPX Lab HealthKit cadence probe failed: domain=%@ code=%d", nsError.domain, nsError.code)
+        } else if let samples, !samples.isEmpty {
           lock.lock()
           channels.append("cadence")
           lock.unlock()
         }
         group.leave()
       }
-      healthStore.execute(stepQuery)
+      if !trackQuery(stepQuery) {
+        group.leave()
+      }
     }
 
     group.notify(queue: .global(qos: .userInitiated)) {
@@ -373,6 +586,10 @@ final class HealthKitBridge {
       result(FlutterError(code: "INVALID_ARGS", message: "Missing workout id or time range.", details: nil))
       return
     }
+    guard endMs >= startMs && (endMs - startMs) <= maxTimeSpanMs else {
+      result(FlutterError(code: "INVALID_ARGS", message: "Workout time range is invalid or exceeds 7 days.", details: nil))
+      return
+    }
 
     let startDate = Date(timeIntervalSince1970: Double(startMs) / 1000.0)
     let endDate = Date(timeIntervalSince1970: Double(endMs) / 1000.0)
@@ -380,6 +597,58 @@ final class HealthKitBridge {
 
     let group = DispatchGroup()
     let lock = NSLock()
+    var didFinish = false
+    var firstError: Error?
+    var executedQueries: [HKQuery] = []
+
+    func recordError(_ error: Error?) {
+      guard let error else { return }
+      lock.lock()
+      if firstError == nil {
+        firstError = error
+      }
+      lock.unlock()
+    }
+
+    func executeTracked(_ query: HKQuery) {
+      lock.lock()
+      executedQueries.append(query)
+      lock.unlock()
+      healthStore.execute(query)
+    }
+
+    func finishOnce(_ value: Any?) {
+      lock.lock()
+      if didFinish {
+        lock.unlock()
+        return
+      }
+      didFinish = true
+      let queriesToStop = executedQueries
+      lock.unlock()
+      if value is FlutterError {
+        for q in queriesToStop {
+          healthStore.stop(q)
+        }
+      }
+      DispatchQueue.main.async {
+        result(value)
+      }
+    }
+
+    let timeoutWork = DispatchWorkItem {
+      finishOnce(
+        FlutterError(
+          code: "HEALTH_TIMEOUT",
+          message: "Reading Apple Health workout timed out.",
+          details: nil
+        )
+      )
+    }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(
+      deadline: .now() + queryTimeoutSeconds,
+      execute: timeoutWork
+    )
 
     var routePoints: [[String: Any]] = []
     var hrSamples: [[String: Any]] = []
@@ -397,7 +666,8 @@ final class HealthKitBridge {
         predicate: workoutPredicate,
         limit: 1,
         sortDescriptors: nil
-      ) { [weak self] _, samples, _ in
+      ) { [weak self] _, samples, error in
+        recordError(error)
         guard let self, let workout = samples?.first as? HKWorkout else {
           group.leave()
           return
@@ -406,9 +676,10 @@ final class HealthKitBridge {
         let routeQuery = HKSampleQuery(
           sampleType: HKSeriesType.workoutRoute(),
           predicate: routePredicate,
-          limit: HKObjectQueryNoLimit,
+          limit: 50,
           sortDescriptors: nil
-        ) { [weak self] _, routeSamples, _ in
+        ) { [weak self] _, routeSamples, routeError in
+          recordError(routeError)
           guard let self, let routes = routeSamples as? [HKWorkoutRoute], !routes.isEmpty else {
             group.leave()
             return
@@ -416,7 +687,10 @@ final class HealthKitBridge {
           let routeGroup = DispatchGroup()
           for route in routes {
             routeGroup.enter()
-            let locQuery = HKWorkoutRouteQuery(route: route) { _, locations, done, _ in
+            var leftRouteGroup = false
+            let locQuery = HKWorkoutRouteQuery(route: route) { query, locations, done, locError in
+              recordError(locError)
+              var capped = false
               if let locations {
                 let mapped: [[String: Any]] = locations.map { loc in
                   var pt: [String: Any] = [
@@ -430,22 +704,35 @@ final class HealthKitBridge {
                   return pt
                 }
                 lock.lock()
-                routePoints.append(contentsOf: mapped)
+                let remaining = self.maxRoutePoints - routePoints.count
+                if remaining > 0 {
+                  routePoints.append(contentsOf: mapped.prefix(remaining))
+                }
+                capped = routePoints.count >= self.maxRoutePoints
                 lock.unlock()
+                if capped {
+                  self.healthStore.stop(query)
+                }
               }
-              if done {
-                routeGroup.leave()
+              if done || capped || locError != nil {
+                lock.lock()
+                let shouldLeave = !leftRouteGroup
+                leftRouteGroup = true
+                lock.unlock()
+                if shouldLeave {
+                  routeGroup.leave()
+                }
               }
             }
-            self.healthStore.execute(locQuery)
+            executeTracked(locQuery)
           }
           routeGroup.notify(queue: .global(qos: .userInitiated)) {
             group.leave()
           }
         }
-        self.healthStore.execute(routeQuery)
+        executeTracked(routeQuery)
       }
-      healthStore.execute(workoutQuery)
+      executeTracked(workoutQuery)
     }
 
     // 2. Heart rate samples.
@@ -455,9 +742,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: hrType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
           [
             "timestampMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
@@ -469,7 +757,7 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
     // 3. Step intervals (for cadence derivation).
@@ -478,9 +766,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: stepType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
           [
             "startTimeMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
@@ -493,7 +782,7 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
     // 4. Distance samples (walking/running, cycling, swimming).
@@ -508,9 +797,10 @@ final class HealthKitBridge {
         let query = HKSampleQuery(
           sampleType: distType,
           predicate: timePredicate,
-          limit: HKObjectQueryNoLimit,
+          limit: maxSamplesPerQuery,
           sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-        ) { _, samples, _ in
+        ) { _, samples, error in
+          recordError(error)
           var localSum = 0.0
           let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
             let meters = s.quantity.doubleValue(for: .meter())
@@ -527,7 +817,7 @@ final class HealthKitBridge {
           lock.unlock()
           group.leave()
         }
-        healthStore.execute(query)
+        executeTracked(query)
       }
     }
 
@@ -537,9 +827,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: calType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: nil
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let sum = ((samples as? [HKQuantitySample]) ?? []).reduce(0.0) { acc, s in
           acc + s.quantity.doubleValue(for: .kilocalorie())
         }
@@ -548,24 +839,46 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
-    group.notify(queue: .main) {
+    group.notify(queue: .global(qos: .userInitiated)) {
+      timeoutWork.cancel()
+      lock.lock()
+      let capturedError = firstError
+      let capturedRoute = routePoints
+      let capturedHr = hrSamples
+      let capturedSteps = stepIntervals
+      let capturedDist = distanceSamples
+      let capturedTotalDist = totalDistance
+      let capturedTotalCal = totalCalories
+      lock.unlock()
+
+      if let capturedError {
+        finishOnce(
+          FlutterError(
+            code: "HEALTH_READ_ERROR",
+            message: capturedError.localizedDescription,
+            details: nil
+          )
+        )
+        return
+      }
+
       var payload: [String: Any] = [
-        "routePoints": routePoints,
-        "heartRateSamples": hrSamples,
+        "routePoints": capturedRoute,
+        "heartRateSamples": capturedHr,
         "cadenceSamples": [[String: Any]](),
-        "stepIntervals": stepIntervals,
-        "distanceSamples": distanceSamples,
+        "stepIntervals": capturedSteps,
+        "distanceSamples": capturedDist,
       ]
-      if totalDistance > 0 {
-        payload["totalDistanceMeters"] = totalDistance
+      if capturedTotalDist > 0 {
+        payload["totalDistanceMeters"] = capturedTotalDist
       }
-      if totalCalories > 0 {
-        payload["totalCalories"] = Int(totalCalories.rounded())
+      if capturedTotalCal > 0 {
+        payload["totalCalories"] = Int(capturedTotalCal.rounded())
       }
-      result(payload)
+      finishOnce(payload)
     }
   }
 
@@ -582,6 +895,10 @@ final class HealthKitBridge {
       result(FlutterError(code: "INVALID_ARGS", message: "Missing biometrics time range.", details: nil))
       return
     }
+    guard endMs >= startMs && (endMs - startMs) <= maxTimeSpanMs else {
+      result(FlutterError(code: "INVALID_ARGS", message: "Biometrics time range is invalid or exceeds 7 days.", details: nil))
+      return
+    }
 
     let startDate = Date(timeIntervalSince1970: Double(startMs) / 1000.0)
     let endDate = Date(timeIntervalSince1970: Double(endMs) / 1000.0)
@@ -589,6 +906,58 @@ final class HealthKitBridge {
 
     let group = DispatchGroup()
     let lock = NSLock()
+    var didFinish = false
+    var firstError: Error?
+    var executedQueries: [HKQuery] = []
+
+    func recordError(_ error: Error?) {
+      guard let error else { return }
+      lock.lock()
+      if firstError == nil {
+        firstError = error
+      }
+      lock.unlock()
+    }
+
+    func executeTracked(_ query: HKQuery) {
+      lock.lock()
+      executedQueries.append(query)
+      lock.unlock()
+      healthStore.execute(query)
+    }
+
+    func finishOnce(_ value: Any?) {
+      lock.lock()
+      if didFinish {
+        lock.unlock()
+        return
+      }
+      didFinish = true
+      let queriesToStop = executedQueries
+      lock.unlock()
+      if value is FlutterError {
+        for q in queriesToStop {
+          healthStore.stop(q)
+        }
+      }
+      DispatchQueue.main.async {
+        result(value)
+      }
+    }
+
+    let timeoutWork = DispatchWorkItem {
+      finishOnce(
+        FlutterError(
+          code: "HEALTH_TIMEOUT",
+          message: "Reading Apple Health biometrics timed out.",
+          details: nil
+        )
+      )
+    }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(
+      deadline: .now() + queryTimeoutSeconds,
+      execute: timeoutWork
+    )
 
     var hrSamples: [[String: Any]] = []
     var stepIntervals: [[String: Any]] = []
@@ -600,9 +969,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: hrType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
           [
             "timestampMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
@@ -614,7 +984,7 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
     if let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) {
@@ -622,9 +992,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: stepType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let mapped: [[String: Any]] = ((samples as? [HKQuantitySample]) ?? []).map { s in
           [
             "startTimeMs": Int(s.startDate.timeIntervalSince1970 * 1000.0),
@@ -637,7 +1008,7 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
     if let calType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
@@ -645,9 +1016,10 @@ final class HealthKitBridge {
       let query = HKSampleQuery(
         sampleType: calType,
         predicate: timePredicate,
-        limit: HKObjectQueryNoLimit,
+        limit: maxSamplesPerQuery,
         sortDescriptors: nil
-      ) { _, samples, _ in
+      ) { _, samples, error in
+        recordError(error)
         let sum = ((samples as? [HKQuantitySample]) ?? []).reduce(0.0) { acc, s in
           acc + s.quantity.doubleValue(for: .kilocalorie())
         }
@@ -656,19 +1028,38 @@ final class HealthKitBridge {
         lock.unlock()
         group.leave()
       }
-      healthStore.execute(query)
+      executeTracked(query)
     }
 
-    group.notify(queue: .main) {
-      var payload: [String: Any] = [
-        "heartRateSamples": hrSamples,
-        "cadenceSamples": [[String: Any]](),
-        "stepIntervals": stepIntervals,
-      ]
-      if totalCalories > 0 {
-        payload["totalCalories"] = Int(totalCalories.rounded())
+    group.notify(queue: .global(qos: .userInitiated)) {
+      timeoutWork.cancel()
+      lock.lock()
+      let capturedError = firstError
+      let capturedHr = hrSamples
+      let capturedSteps = stepIntervals
+      let capturedTotalCal = totalCalories
+      lock.unlock()
+
+      if let capturedError {
+        finishOnce(
+          FlutterError(
+            code: "HEALTH_READ_ERROR",
+            message: capturedError.localizedDescription,
+            details: nil
+          )
+        )
+        return
       }
-      result(payload)
+
+      var payload: [String: Any] = [
+        "heartRateSamples": capturedHr,
+        "cadenceSamples": [[String: Any]](),
+        "stepIntervals": capturedSteps,
+      ]
+      if capturedTotalCal > 0 {
+        payload["totalCalories"] = Int(capturedTotalCal.rounded())
+      }
+      finishOnce(payload)
     }
   }
 

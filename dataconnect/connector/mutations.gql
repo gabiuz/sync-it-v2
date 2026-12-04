@@ -1,8 +1,11 @@
-mutation UpsertCurrentUser($email: String, $displayName: String) @auth(level: USER) {
+mutation UpsertCurrentUser($displayName: String)
+  @auth(
+    expr: "auth != null && auth.token.email_verified == true && (!has(vars.displayName) || vars.displayName == null || size(vars.displayName) <= 100)"
+  ) {
   user_upsert(
     data: {
       uid_expr: "auth.uid"
-      email: $email
+      email_expr: "auth.token.email"
       displayName: $displayName
       updatedAt_expr: "request.time"
     }

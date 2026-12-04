@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/core/xml_track_codec_helpers.dart';
 
 Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));
 
@@ -486,6 +487,28 @@ void main() {
           const ActivityEdit(strippedChannels: {StrippableChannel.deviceInfo}),
         );
         expect(utf8.decode(clearedExport.bytes), contains('creator="GPX Lab"'));
+      },
+    );
+
+    test(
+      'XmlTrackCodecHelpers.parseXmlDocument rejects payloads exceeding maxBytes before decoding',
+      () {
+        final oversized = Uint8List(128);
+        expect(
+          () => XmlTrackCodecHelpers.parseXmlDocument(
+            oversized,
+            formatLabel: 'GPX',
+            expectedRootLocalName: 'gpx',
+            maxBytes: 64,
+          ),
+          throwsA(
+            isA<ActivityParseException>().having(
+              (e) => e.message,
+              'message',
+              contains('exceeds the 50 MB size limit'),
+            ),
+          ),
+        );
       },
     );
   });

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
@@ -114,6 +116,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _descriptionCopied = false;
   ActivityDisplayGeometry? _displayGeometry;
   bool? _isMapTilesAvailable;
+  Timer? _editPersistDebounce;
+  bool _hasPendingSessionEdit = false;
+
+  static const Duration _editPersistDebounceDuration =
+      Duration(milliseconds: 300);
 
   @override
   void initState() {
@@ -199,13 +206,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     if (!_hasCustomFileName) {
       _fileNameController.text = _smartDefaultFileName;
     }
-    _notifySessionEdited();
+    _scheduleSessionEdited();
   }
 
   void _onDescriptionChanged() {
     if (_descriptionController.text == _lastNotifiedDescription) return;
     _lastNotifiedDescription = _descriptionController.text;
-    _notifySessionEdited();
+    _scheduleSessionEdited();
   }
 
   WorkbenchSessionSnapshot _buildSessionSnapshot() {
@@ -239,6 +246,28 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _notifySessionEdited() {
+    _editPersistDebounce?.cancel();
+    _editPersistDebounce = null;
+    _hasPendingSessionEdit = false;
+    widget.onSessionEdited?.call(_buildSessionSnapshot());
+  }
+
+  void _scheduleSessionEdited() {
+    _hasPendingSessionEdit = true;
+    _editPersistDebounce?.cancel();
+    _editPersistDebounce = Timer(_editPersistDebounceDuration, () {
+      _editPersistDebounce = null;
+      if (!mounted || !_hasPendingSessionEdit) return;
+      _hasPendingSessionEdit = false;
+      widget.onSessionEdited?.call(_buildSessionSnapshot());
+    });
+  }
+
+  void _flushPendingSessionEdit() {
+    _editPersistDebounce?.cancel();
+    _editPersistDebounce = null;
+    if (!_hasPendingSessionEdit) return;
+    _hasPendingSessionEdit = false;
     widget.onSessionEdited?.call(_buildSessionSnapshot());
   }
 
@@ -291,6 +320,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _healthEnrichmentStatusIsError = isError;
     });
   }
+
+  static const Duration _maxBiometricsWindow = Duration(days: 7);
 
   Future<void> _pullBiometricsFromHealth() async {
     final activity = _activeResult.activity;
@@ -345,6 +376,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         final tmp = startTime;
         startTime = endTime;
         endTime = tmp;
+      }
+      if (endTime.difference(startTime) > _maxBiometricsWindow) {
+        _setHealthEnrichmentStatus(
+          'This Activity\'s timestamps span more than 7 days and cannot be matched against Health biometrics.',
+          isError: true,
+        );
+        return;
       }
 
       final rawPayload = await widget.platformIoPort.readHealthBiometrics(
@@ -543,8 +581,16 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     );
   }
 
+  void _handleClose() {
+    _flushPendingSessionEdit();
+    widget.onClose();
+  }
+
   @override
   void dispose() {
+    _editPersistDebounce?.cancel();
+    _editPersistDebounce = null;
+    _hasPendingSessionEdit = false;
     _titleController.removeListener(_onTitleChanged);
     _descriptionController.removeListener(_onDescriptionChanged);
     _titleController.dispose();
@@ -606,7 +652,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     setState(() {
       _hasCustomCalories = true;
     });
-    _notifySessionEdited();
+    _scheduleSessionEdited();
   }
 
   void _clearCalories() {
@@ -621,7 +667,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     setState(() {
       _hasCustomDeviceInfo = true;
     });
-    _notifySessionEdited();
+    _scheduleSessionEdited();
   }
 
   void _clearDeviceInfo() {
@@ -661,7 +707,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         units: widget.unitSystem,
       );
     });
-    _notifySessionEdited();
+    _scheduleSessionEdited();
   }
 
   void _clearDistanceOverride() {
@@ -723,6 +769,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       );
       if (!mounted) return;
       if (saved) {
+        _editPersistDebounce?.cancel();
+        _editPersistDebounce = null;
+        _hasPendingSessionEdit = false;
         widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
       }
       setState(() {
@@ -750,6 +799,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         bytes: result.bytes,
       );
       if (!mounted) return;
+      _editPersistDebounce?.cancel();
+      _editPersistDebounce = null;
+      _hasPendingSessionEdit = false;
       widget.onSessionExported?.call(_buildSessionSnapshot(), _exportFormat);
       setState(() {
         _exportStatusMessage = 'Shared $fileName.';
@@ -839,7 +891,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         leading: IconButton(
           tooltip: 'Back to Start',
           icon: const Icon(Icons.arrow_back),
-          onPressed: widget.onClose,
+          onPressed: _handleClose,
         ),
         actions: [
           IconButton(
@@ -847,6 +899,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             tooltip: 'Settings',
             icon: const Icon(Icons.settings_outlined),
             onPressed: () {
+              _flushPendingSessionEdit();
               showSettingsSheet(
                 context,
                 initialUnitSystem: widget.unitSystem,

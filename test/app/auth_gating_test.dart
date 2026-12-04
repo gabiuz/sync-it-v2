@@ -18,16 +18,64 @@ class _AuthGatingFakePort
 
   PickedSourceFile? nextPickedFile;
   Completer<String?>? nextReadIndexCompleter;
+  Completer<void>? nextWriteSourceFileCompleter;
+  Completer<void>? writeSourceFileStarted;
+  HealthPlatformAvailability healthAvailability =
+      HealthPlatformAvailability.unavailable;
+  HealthPermissionStatus biometricsPermission =
+      HealthPermissionStatus.unavailable;
+  HealthBiometricsPayload? nextBiometricsPayload;
 
   @override
-  Future<String?> readRecentSessionsIndex() async {
+  Future<String?> readRecentSessionsIndex({String? accountId}) async {
     final completer = nextReadIndexCompleter;
     if (completer != null) {
       nextReadIndexCompleter = null;
       return completer.future;
     }
-    return recentSessionsIndexJson;
+    return recentSessionsIndexForAccount(accountId);
   }
+
+  @override
+  Future<void> writeRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+    required Uint8List bytes,
+    String? accountId,
+  }) async {
+    await super.writeRecentSessionSourceFile(
+      sessionId: sessionId,
+      storedFileName: storedFileName,
+      bytes: bytes,
+      accountId: accountId,
+    );
+    final started = writeSourceFileStarted;
+    if (started != null && !started.isCompleted) {
+      started.complete();
+    }
+    final completer = nextWriteSourceFileCompleter;
+    if (completer != null) {
+      nextWriteSourceFileCompleter = null;
+      await completer.future;
+    }
+  }
+
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async =>
+      healthAvailability;
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
+      biometricsPermission;
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      nextBiometricsPayload ??
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => nextPickedFile;
@@ -144,6 +192,20 @@ Future<void> _settleIsolateWork(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _waitForCompleter(
+  WidgetTester tester,
+  Completer<void> completer,
+) async {
+  for (var i = 0; i < 40 && !completer.isCompleted; i++) {
+    await tester.pump();
+    if (completer.isCompleted) break;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+  }
+  expect(completer.isCompleted, isTrue);
+}
+
 void main() {
   group('AuthPort account-gated Activity History', () {
     testWidgets(
@@ -243,7 +305,8 @@ void main() {
         await tapSpeedDialAction(tester, const Key('import-source-button'));
         await _settleIsolateWork(tester);
 
-        expect(port.recentSessionsIndexJson, isNotNull);
+        expect(port.recentSessionsIndexForAccount('u1'), isNotNull);
+        expect(port.recentSessionsIndexJson, isNull);
 
         await tester.tap(find.text('Edit & Channels'));
         await tester.pumpAndSettle();
@@ -258,8 +321,9 @@ void main() {
 
         expect(find.text('Recent Activities'), findsOneWidget);
         expect(find.text('Persisted Account Run'), findsOneWidget);
-        final decoded =
-            CoreEngine.decodeRecentSessions(port.recentSessionsIndexJson!);
+        final decoded = CoreEngine.decodeRecentSessions(
+          port.recentSessionsIndexForAccount('u1')!,
+        );
         expect(decoded.single.title, 'Persisted Account Run');
       },
     );
@@ -286,7 +350,10 @@ void main() {
           status: RecentSessionStatus.imported,
         );
         final port = _AuthGatingFakePort()
-          ..recentSessionsIndexJson = CoreEngine.encodeRecentSessions([seeded]);
+          ..setRecentSessionsIndexForAccount(
+            'u1',
+            CoreEngine.encodeRecentSessions([seeded]),
+          );
         final authPort = _ControllableAuthPort(
           isHistoryGatingActive: true,
           initialState: const AuthState.signedIn(
@@ -310,7 +377,7 @@ void main() {
         expect(find.text('Recent Activities'), findsNothing);
         expect(find.text('Account Seeded Run'), findsNothing);
         expect(find.text('No recent activities yet'), findsOneWidget);
-        expect(port.recentSessionsIndexJson, isNotNull);
+        expect(port.recentSessionsIndexForAccount('u1'), isNotNull);
 
         // Sign back in -> reloads persisted Recent Activities from port
         authPort.emitState(
@@ -326,7 +393,7 @@ void main() {
     );
 
     testWidgets(
-      'Direct account switch while signed in reloads Recent Activities',
+      'Direct account switch while signed in isolates and reloads per-account Recent Activities',
       (tester) async {
         RecentSession makeSession(String id, String title) => RecentSession(
               id: id,
@@ -348,9 +415,18 @@ void main() {
             );
 
         final port = _AuthGatingFakePort()
-          ..recentSessionsIndexJson = CoreEngine.encodeRecentSessions([
-            makeSession('u1-run', 'Account One Run'),
-          ]);
+          ..setRecentSessionsIndexForAccount(
+            'u1',
+            CoreEngine.encodeRecentSessions([
+              makeSession('u1-run', 'Account One Run'),
+            ]),
+          )
+          ..setRecentSessionsIndexForAccount(
+            'u2',
+            CoreEngine.encodeRecentSessions([
+              makeSession('u2-run', 'Account Two Run'),
+            ]),
+          );
         final authPort = _ControllableAuthPort(
           isHistoryGatingActive: true,
           initialState: const AuthState.signedIn(
@@ -365,10 +441,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Account One Run'), findsOneWidget);
+        expect(find.text('Account Two Run'), findsNothing);
 
-        port.recentSessionsIndexJson = CoreEngine.encodeRecentSessions([
-          makeSession('u2-run', 'Account Two Run'),
-        ]);
         authPort.emitState(
           const AuthState.signedIn(
             AuthAccount(id: 'u2', email: 'two@gpxlab.app'),
@@ -378,6 +452,19 @@ void main() {
 
         expect(find.text('Account One Run'), findsNothing);
         expect(find.text('Account Two Run'), findsOneWidget);
+
+        // Switching to a third account with no history must show empty state,
+        // never leaking u1 or u2 sessions.
+        authPort.emitState(
+          const AuthState.signedIn(
+            AuthAccount(id: 'u3', email: 'three@gpxlab.app'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Account One Run'), findsNothing);
+        expect(find.text('Account Two Run'), findsNothing);
+        expect(find.text('No recent activities yet'), findsOneWidget);
       },
     );
 
@@ -428,7 +515,7 @@ void main() {
         await _settleIsolateWork(tester);
 
         expect(find.text('Overview'), findsOneWidget);
-        expect(port.recentSessionsIndexJson, isNotNull);
+        expect(port.recentSessionsIndexForAccount('u-silent'), isNotNull);
 
         await tester.tap(find.byTooltip('Back to Start'));
         await tester.pumpAndSettle();
@@ -461,7 +548,7 @@ void main() {
         );
         final seededJson = CoreEngine.encodeRecentSessions([seeded]);
         final port = _AuthGatingFakePort()
-          ..recentSessionsIndexJson = seededJson;
+          ..setRecentSessionsIndexForAccount('u1', seededJson);
         final authPort = _ControllableAuthPort(
           isHistoryGatingActive: true,
           initialState: const AuthState.signedIn(
@@ -496,7 +583,7 @@ void main() {
         deleteLoadCompleter.complete(seededJson);
         await tester.pumpAndSettle();
 
-        expect(port.recentSessionsIndexJson, seededJson);
+        expect(port.recentSessionsIndexForAccount('u1'), seededJson);
 
         // Sign back in so the seeded session is shown again for Clear History check
         authPort.emitState(
@@ -529,7 +616,189 @@ void main() {
         clearLoadCompleter.complete(seededJson);
         await tester.pumpAndSettle();
 
-        expect(port.recentSessionsIndexJson, seededJson);
+        expect(port.recentSessionsIndexForAccount('u1'), seededJson);
+      },
+    );
+
+    testWidgets(
+      'Signing out Account A and signing in as Account B does not expose Account A history',
+      (tester) async {
+        final port = _AuthGatingFakePort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'tempo.gpx',
+            bytes: _utf8(_sampleGpx),
+          ),
+        );
+        final authPort = _ControllableAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(
+            AuthAccount(id: 'acct-a', email: 'a@gpxlab.app'),
+          ),
+        );
+        addTearDown(authPort.dispose);
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: port, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        // Account A imports a workout -> persisted under acct-a only.
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _settleIsolateWork(tester);
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Tempo Loop'), findsOneWidget);
+        expect(port.recentSessionsIndexForAccount('acct-a'), isNotNull);
+        expect(port.recentSessionsIndexForAccount('acct-b'), isNull);
+
+        // Account A signs out -> Account B signs in on the same device.
+        authPort.emitState(const AuthState.guest());
+        await tester.pumpAndSettle();
+        authPort.emitState(
+          const AuthState.signedIn(
+            AuthAccount(id: 'acct-b', email: 'b@gpxlab.app'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Tempo Loop'), findsNothing);
+        expect(find.text('No recent activities yet'), findsOneWidget);
+
+        // Signing back into Account A restores Account A's history.
+        authPort.emitState(
+          const AuthState.signedIn(
+            AuthAccount(id: 'acct-a', email: 'a@gpxlab.app'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Tempo Loop'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Sign-out or account switch mid-_recordNewSession blocks persistence and cleans up written files',
+      (tester) async {
+        final writeStarted = Completer<void>();
+        final writeGate = Completer<void>();
+        final port = _AuthGatingFakePort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'tempo.gpx',
+            bytes: _utf8(_sampleGpx),
+          ),
+        )
+          ..writeSourceFileStarted = writeStarted
+          ..nextWriteSourceFileCompleter = writeGate;
+
+        final authPort = _ControllableAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(
+            AuthAccount(id: 'u1', email: 'one@gpxlab.app'),
+          ),
+        );
+        addTearDown(authPort.dispose);
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: port, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _waitForCompleter(tester, writeStarted);
+        await tester.pump();
+
+        // Switch from u1 to u2 while u1's source file write is still in flight.
+        authPort.emitState(
+          const AuthState.signedIn(
+            AuthAccount(id: 'u2', email: 'two@gpxlab.app'),
+          ),
+        );
+        await tester.pump();
+
+        writeGate.complete();
+        await _settleIsolateWork(tester);
+
+        expect(port.recentSessionsIndexForAccount('u1'), isNull);
+        expect(port.recentSessionsIndexForAccount('u2'), isNull);
+        expect(port.cachedSessionFilesForAccount('u1'), isEmpty);
+        expect(port.cachedSessionFilesForAccount('u2'), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Sign-out mid-_handleActivityEnriched blocks persisting enriched session to index',
+      (tester) async {
+        final port = _AuthGatingFakePort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'tempo.gpx',
+            bytes: _utf8(_sampleGpx),
+          ),
+        )
+          ..healthAvailability = HealthPlatformAvailability.available
+          ..biometricsPermission = HealthPermissionStatus.granted
+          ..nextBiometricsPayload = HealthBiometricsPayload(
+            startTime: DateTime.utc(2026, 11, 20, 6, 0),
+            endTime: DateTime.utc(2026, 11, 20, 6, 5),
+            heartRateSamples: [
+              HealthHeartRateSample(
+                timestamp: DateTime.utc(2026, 11, 20, 6, 0),
+                bpm: 145,
+              ),
+              HealthHeartRateSample(
+                timestamp: DateTime.utc(2026, 11, 20, 6, 5),
+                bpm: 162,
+              ),
+            ],
+            totalCalories: 220,
+          );
+
+        final authPort = _ControllableAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(
+            AuthAccount(id: 'u1', email: 'one@gpxlab.app'),
+          ),
+        );
+        addTearDown(authPort.dispose);
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: port, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        // Import workout while signed in as u1.
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _settleIsolateWork(tester);
+        final indexBeforeEnrich = port.recentSessionsIndexForAccount('u1');
+        expect(indexBeforeEnrich, isNotNull);
+
+        // Suspend the enriched snapshot file write and trigger Health pull.
+        final enrichWriteStarted = Completer<void>();
+        final enrichWriteGate = Completer<void>();
+        port
+          ..writeSourceFileStarted = enrichWriteStarted
+          ..nextWriteSourceFileCompleter = enrichWriteGate;
+
+        final pullButton =
+            find.byKey(const Key('overview-pull-health-biometrics-button'));
+        await tester.scrollUntilVisible(
+          pullButton,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(pullButton);
+        await _waitForCompleter(tester, enrichWriteStarted);
+        await tester.pump();
+
+        // Sign out mid-write -> enriched index update must be blocked.
+        authPort.emitState(const AuthState.guest());
+        await tester.pump();
+
+        enrichWriteGate.complete();
+        await _settleIsolateWork(tester);
+
+        expect(port.recentSessionsIndexForAccount('u1'), indexBeforeEnrich);
+        expect(port.recentSessionsIndexJson, isNull);
       },
     );
   });
