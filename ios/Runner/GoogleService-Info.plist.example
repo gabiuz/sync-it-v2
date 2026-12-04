@@ -7,7 +7,7 @@
 	<key>REVERSED_CLIENT_ID</key>
 	<string>com.googleusercontent.apps.954914179392-kt91l3ca42ku0kkrej962m6lj8hmn3rk</string>
 	<key>API_KEY</key>
-	<string>AIzaSyD5tMEeRwDyt--mFVUBc6kMD2G1ud7JhVI</string>
+	<string>__FIREBASE_IOS_API_KEY__</string>
 	<key>GCM_SENDER_ID</key>
 	<string>954914179392</string>
 	<key>PLIST_VERSION</key>
