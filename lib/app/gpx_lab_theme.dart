@@ -90,8 +90,8 @@ class GpxLabBrandColors extends ThemeExtension<GpxLabBrandColors> {
 /// Centralized branding and athletic cobalt-blue Material 3 theme definitions
 /// for **GPX Lab**.
 ///
-/// When the custom brand mark, character/persona, or refined hex arrives,
-/// update [seedColor] (and [GpxLabBrandColors]) in this single module.
+/// Update [seedColor] (and [GpxLabBrandColors]) in this single module if the
+/// brand hex is ever refined.
 abstract final class GpxLabTheme {
   static const String appName = 'GPX Lab';
   static const String appTagline =
