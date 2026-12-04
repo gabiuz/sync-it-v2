@@ -20,7 +20,13 @@ class _OnboardingFlowFakePort
     this.readPrefsCompleter,
     this.availability = HealthPlatformAvailability.available,
     this.throwOnCheckHealthAvailability = false,
+    this.throwOnReadAppPreferences = false,
+    this.throwOnConsumeInitialIncomingSources = false,
+    this.throwOnReadRecentSessionsIndex = false,
+    this.writeAppPreferencesErrorsRemaining = 0,
     this.initialIncomingBatch,
+    this.incomingBatchController,
+    this.readSessionSourceCompleter,
     this.nextPickedFile,
   }) {
     appPreferencesJson = initialAppPreferencesJson;
@@ -29,17 +35,67 @@ class _OnboardingFlowFakePort
   Completer<String?>? readPrefsCompleter;
   HealthPlatformAvailability availability;
   bool throwOnCheckHealthAvailability;
+  bool throwOnReadAppPreferences;
+  bool throwOnConsumeInitialIncomingSources;
+  bool throwOnReadRecentSessionsIndex;
+  int writeAppPreferencesErrorsRemaining;
   IncomingSourceBatch? initialIncomingBatch;
+  StreamController<IncomingSourceBatch>? incomingBatchController;
+  Completer<Uint8List?>? readSessionSourceCompleter;
   PickedSourceFile? nextPickedFile;
   int checkHealthAvailabilityCalls = 0;
+  int writeAppPreferencesCalls = 0;
+  int writeRecentSessionsIndexCalls = 0;
 
   @override
   Future<String?> readAppPreferences() async {
+    if (throwOnReadAppPreferences) {
+      throw StateError('Preferences read failed');
+    }
     final completer = readPrefsCompleter;
     if (completer != null) {
       return completer.future;
     }
     return appPreferencesJson;
+  }
+
+  @override
+  Future<void> writeAppPreferences(String json) async {
+    writeAppPreferencesCalls++;
+    if (writeAppPreferencesErrorsRemaining > 0) {
+      writeAppPreferencesErrorsRemaining--;
+      throw StateError('Transient preferences write failure');
+    }
+    appPreferencesJson = json;
+  }
+
+  @override
+  Future<String?> readRecentSessionsIndex() async {
+    if (throwOnReadRecentSessionsIndex) {
+      throw StateError('Recent sessions index read failed');
+    }
+    return recentSessionsIndexJson;
+  }
+
+  @override
+  Future<void> writeRecentSessionsIndex(String json) async {
+    writeRecentSessionsIndexCalls++;
+    recentSessionsIndexJson = json;
+  }
+
+  @override
+  Future<Uint8List?> readRecentSessionSourceFile({
+    required String sessionId,
+    required String storedFileName,
+  }) async {
+    final completer = readSessionSourceCompleter;
+    if (completer != null) {
+      return completer.future;
+    }
+    return super.readRecentSessionSourceFile(
+      sessionId: sessionId,
+      storedFileName: storedFileName,
+    );
   }
 
   @override
@@ -61,8 +117,7 @@ class _OnboardingFlowFakePort
   Future<bool> saveExportFile({
     required String suggestedFileName,
     required Uint8List bytes,
-  }) async =>
-      true;
+  }) async => true;
 
   @override
   Future<void> shareExportFile({
@@ -81,28 +136,37 @@ class _OnboardingFlowFakePort
 
   @override
   Future<IncomingSourceBatch?> consumeInitialIncomingSources() async {
+    if (throwOnConsumeInitialIncomingSources) {
+      throw StateError('Initial incoming check failed');
+    }
     final batch = initialIncomingBatch;
     initialIncomingBatch = null;
     return batch;
   }
 
   @override
-  Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
+  Stream<IncomingSourceBatch> get incomingSourceBatches =>
+      incomingBatchController?.stream ?? const Stream.empty();
 }
 
 class _SignedInFakeAuthPort implements AuthPort {
-  _SignedInFakeAuthPort(this._state);
+  _SignedInFakeAuthPort(
+    this._state, {
+    this.isHistoryGatingActive = false,
+    Stream<AuthState>? authStateChanges,
+  }) : _authStateChanges = authStateChanges ?? const Stream<AuthState>.empty();
 
   final AuthState _state;
+  final Stream<AuthState> _authStateChanges;
 
   @override
   AuthState get currentState => _state;
 
   @override
-  Stream<AuthState> get authStateChanges => const Stream<AuthState>.empty();
+  Stream<AuthState> get authStateChanges => _authStateChanges;
 
   @override
-  bool get isHistoryGatingActive => false;
+  final bool isHistoryGatingActive;
 
   @override
   Future<AuthSignInResult> signIn() async =>
@@ -144,9 +208,7 @@ void main() {
       'Loading gate holds on app-loading-frame until readAppPreferences resolves, then shows OnboardingScreen',
       (tester) async {
         final readCompleter = Completer<String?>();
-        final port = _OnboardingFlowFakePort(
-          readPrefsCompleter: readCompleter,
-        );
+        final port = _OnboardingFlowFakePort(readPrefsCompleter: readCompleter);
 
         await tester.pumpWidget(GpxLabApp(platformIoPort: port));
         await tester.pump();
@@ -223,10 +285,13 @@ void main() {
           updatedAt: DateTime.utc(2026, 11, 10, 6, 30),
           status: RecentSessionStatus.imported,
         );
-        final upgradingPort = _OnboardingFlowFakePort(
-          availability: HealthPlatformAvailability.unavailable,
-        )..recentSessionsIndexJson =
-            CoreEngine.encodeRecentSessions([existingSession]);
+        final upgradingPort =
+            _OnboardingFlowFakePort(
+                availability: HealthPlatformAvailability.unavailable,
+              )
+              ..recentSessionsIndexJson = CoreEngine.encodeRecentSessions([
+                existingSession,
+              ]);
 
         await tester.pumpWidget(GpxLabApp(platformIoPort: upgradingPort));
         await tester.pumpAndSettle();
@@ -324,8 +389,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
-        final defaults =
-            CoreEngine.decodeAppPreferences(freshPort.appPreferencesJson);
+        final defaults = CoreEngine.decodeAppPreferences(
+          freshPort.appPreferencesJson,
+        );
         expect(defaults.onboardingCompleted, isTrue);
         expect(defaults.unitSystem, UnitSystem.metric);
         expect(defaults.themeMode, AppThemeMode.system);
@@ -355,8 +421,9 @@ void main() {
         expect(find.text('Overview'), findsOneWidget);
         expect(find.text('Morning Canal Run'), findsWidgets);
         expect(
-          CoreEngine.decodeAppPreferences(validColdPort.appPreferencesJson)
-              .onboardingCompleted,
+          CoreEngine.decodeAppPreferences(
+            validColdPort.appPreferencesJson,
+          ).onboardingCompleted,
           isFalse,
         );
 
@@ -390,8 +457,9 @@ void main() {
         expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
         expect(find.textContaining('Unsupported file type'), findsOneWidget);
         expect(
-          CoreEngine.decodeAppPreferences(invalidColdPort.appPreferencesJson)
-              .onboardingCompleted,
+          CoreEngine.decodeAppPreferences(
+            invalidColdPort.appPreferencesJson,
+          ).onboardingCompleted,
           isFalse,
         );
       },
@@ -479,7 +547,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
-        final preserved = CoreEngine.decodeAppPreferences(port.appPreferencesJson);
+        final preserved = CoreEngine.decodeAppPreferences(
+          port.appPreferencesJson,
+        );
         expect(preserved.unitSystem, UnitSystem.imperial);
         expect(preserved.themeMode, AppThemeMode.dark);
         expect(preserved.healthConnected, isTrue);
@@ -556,8 +626,9 @@ void main() {
 
         expect(find.text('Overview'), findsOneWidget);
         expect(
-          CoreEngine.decodeAppPreferences(port.appPreferencesJson)
-              .healthConnected,
+          CoreEngine.decodeAppPreferences(
+            port.appPreferencesJson,
+          ).healthConnected,
           isFalse,
         );
 
@@ -580,6 +651,265 @@ void main() {
           find.byKey(const Key('onboarding-connect-health-button')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'Replaying onboarding from WorkbenchScreen preserves selected Export tab, format, custom filename, and title edits',
+      (tester) async {
+        final prefsJson = CoreEngine.encodeAppPreferences(
+          const AppPreferences(onboardingCompleted: true),
+        );
+        final port = _OnboardingFlowFakePort(
+          initialAppPreferencesJson: prefsJson,
+          availability: HealthPlatformAvailability.available,
+          nextPickedFile: PickedSourceFile(
+            fileName: 'morning_run.gpx',
+            bytes: _utf8(_sampleGpx),
+          ),
+        );
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tester.pumpAndSettle();
+
+        // Import into WorkbenchScreen
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _settleIsolateWork(tester);
+        expect(find.text('Overview'), findsOneWidget);
+
+        // Edit title on Edit & Channels tab
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('edit-title-field')),
+          'Edited Canal Tempo',
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Export tab, change format to TCX, and enter custom filename
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('export-tab-list')), findsOneWidget);
+
+        await tester.tap(find.text('TCX'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('export-filename-field')),
+          'custom-canal-run.tcx',
+        );
+        await tester.pumpAndSettle();
+
+        // Replay onboarding from Workbench Settings and skip
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings-replay-onboarding-button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('onboarding-skip-button')));
+        await tester.pumpAndSettle();
+
+        // WorkbenchScreen remained mounted on Export tab with exact format & filename
+        expect(find.byKey(const Key('onboarding-screen')), findsNothing);
+        expect(find.byKey(const Key('export-tab-list')), findsOneWidget);
+        final formatSelector = tester.widget<SegmentedButton<ExportFormat>>(
+          find.byKey(const Key('export-format-selector')),
+        );
+        expect(formatSelector.selected, {ExportFormat.tcx});
+        final filenameField = tester.widget<TextField>(
+          find.byKey(const Key('export-filename-field')),
+        );
+        expect(filenameField.controller?.text, 'custom-canal-run.tcx');
+
+        // Verify title edit also remained intact
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        final titleField = tester.widget<TextField>(
+          find.byKey(const Key('edit-title-field')),
+        );
+        expect(titleField.controller?.text, 'Edited Canal Tempo');
+      },
+    );
+
+    testWidgets(
+      'Transient writeAppPreferences error does not poison _prefsWriteQueue for subsequent changes and onboarding completion',
+      (tester) async {
+        final port = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+          writeAppPreferencesErrorsRemaining: 1,
+        );
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
+
+        // Step 1 -> Step 2
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+
+        // First write fails (selecting Imperial)
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+
+        // Second write succeeds (selecting Dark)
+        await tester.tap(find.text('Dark'));
+        await tester.pumpAndSettle();
+
+        // Complete onboarding (Step 2 -> Step 3 -> Finish Setup)
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('onboarding-screen')), findsNothing);
+        expect(find.byKey(const Key('speed-dial-fab')), findsOneWidget);
+
+        final saved = CoreEngine.decodeAppPreferences(port.appPreferencesJson);
+        expect(saved.onboardingCompleted, isTrue);
+        expect(saved.unitSystem, UnitSystem.imperial);
+        expect(saved.themeMode, AppThemeMode.dark);
+        expect(port.writeAppPreferencesCalls, greaterThanOrEqualTo(3));
+      },
+    );
+
+    testWidgets(
+      'Startup recovers cleanly from app-loading-frame into onboarding when readAppPreferences or consumeInitialIncomingSources throws',
+      (tester) async {
+        // 1. readAppPreferences throws
+        final readPrefsThrowPort = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+          throwOnReadAppPreferences: true,
+        );
+        await tester.pumpWidget(GpxLabApp(platformIoPort: readPrefsThrowPort));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('app-loading-frame')), findsNothing);
+        expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+
+        // 2. consumeInitialIncomingSources & readRecentSessionsIndex throw
+        final incomingThrowPort = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+          throwOnConsumeInitialIncomingSources: true,
+          throwOnReadRecentSessionsIndex: true,
+        );
+        await tester.pumpWidget(GpxLabApp(platformIoPort: incomingThrowPort));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('app-loading-frame')), findsNothing);
+        expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Warm-start incomingSourceBatches dismisses visible OnboardingScreen without marking onboardingCompleted',
+      (tester) async {
+        final batchController = StreamController<IncomingSourceBatch>();
+        addTearDown(batchController.close);
+
+        final port = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+          incomingBatchController: batchController,
+        );
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
+
+        batchController.add(
+          IncomingSourceBatch(
+            files: [
+              PickedSourceFile(
+                fileName: 'warm_run.gpx',
+                bytes: _utf8(_sampleGpx),
+              ),
+            ],
+          ),
+        );
+        await _settleIsolateWork(tester);
+
+        expect(find.byKey(const Key('onboarding-screen')), findsNothing);
+        expect(find.text('Overview'), findsOneWidget);
+        expect(find.text('Morning Canal Run'), findsWidgets);
+        expect(
+          CoreEngine.decodeAppPreferences(
+            port.appPreferencesJson,
+          ).onboardingCompleted,
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'Handles authStateChanges stream errors and skips history persistence when signed out mid-_openRecentSession',
+      (tester) async {
+        final authController = StreamController<AuthState>.broadcast();
+        addTearDown(authController.close);
+
+        final readCompleter = Completer<Uint8List?>();
+        final session = RecentSession(
+          id: 'gated-1',
+          mode: RecentSessionMode.single,
+          sources: const [
+            RecentSessionSourceRef(
+              fileName: 'morning_run.gpx',
+              storedFileName: '0_morning_run.gpx',
+            ),
+          ],
+          title: 'Gated Run',
+          sportType: SportType.running,
+          activityStartTime: DateTime.utc(2026, 11, 20, 6, 0),
+          distanceMeters: 500,
+          duration: const Duration(minutes: 5),
+          createdAt: DateTime.utc(2026, 11, 20, 6, 10),
+          updatedAt: DateTime.utc(2026, 11, 20, 6, 10),
+          status: RecentSessionStatus.imported,
+        );
+        final port = _OnboardingFlowFakePort(
+          initialAppPreferencesJson: CoreEngine.encodeAppPreferences(
+            const AppPreferences(onboardingCompleted: true),
+          ),
+          readSessionSourceCompleter: readCompleter,
+        )..recentSessionsIndexJson = CoreEngine.encodeRecentSessions([session]);
+
+        final authPort = _SignedInFakeAuthPort(
+          const AuthState.signedIn(
+            AuthAccount(id: 'u1', email: 'athlete@gpxlab.app'),
+          ),
+          isHistoryGatingActive: true,
+          authStateChanges: authController.stream,
+        );
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: port, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        // Stream error on authStateChanges must not crash
+        authController.addError(StateError('Auth listener transient error'));
+        await tester.pump();
+
+        // Tap recent session card -> starts _openRecentSession and suspends on readCompleter
+        await tester.tap(find.byKey(const Key('recent-session-card-gated-1')));
+        await tester.pump();
+
+        // Sign out while _openRecentSession is in-flight
+        authController.add(const AuthState.guest());
+        await tester.pump();
+
+        // Resolve file read with valid GPX
+        final writesBeforeResolve = port.writeRecentSessionsIndexCalls;
+        readCompleter.complete(_utf8(_sampleGpx));
+        await _settleIsolateWork(tester);
+
+        expect(find.text('Overview'), findsOneWidget);
+        expect(port.writeRecentSessionsIndexCalls, writesBeforeResolve);
       },
     );
   });

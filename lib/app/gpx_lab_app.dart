@@ -81,7 +81,7 @@ class _GpxLabShell extends StatefulWidget {
   final UnitSystem unitSystem;
   final ThemeMode themeMode;
   final void Function(UnitSystem unitSystem, ThemeMode themeMode)
-      onPreferencesLoaded;
+  onPreferencesLoaded;
   final ValueChanged<UnitSystem> onUnitSystemChanged;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
@@ -104,6 +104,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   Future<void> _persistQueue = Future<void>.value();
   Future<void> _prefsWriteQueue = Future<void>.value();
   int _sessionSeq = 0;
+  int _workbenchInstanceId = 0;
   bool _isInitialized = false;
   bool _showOnboarding = false;
   bool _isReplayingOnboarding = false;
@@ -125,8 +126,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   void initState() {
     super.initState();
     _subscribeToAuth(widget.authPort);
-    _incomingSub =
-        widget.platformIoPort.incomingSourceBatches.listen(_handleIncomingBatch);
+    _incomingSub = widget.platformIoPort.incomingSourceBatches.listen(
+      _handleIncomingBatch,
+    );
     _initialLoadFuture = _loadRecentSessions();
     _initializeShell();
   }
@@ -142,8 +144,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     }
     if (oldWidget.platformIoPort != widget.platformIoPort) {
       _incomingSub?.cancel();
-      _incomingSub = widget.platformIoPort.incomingSourceBatches
-          .listen(_handleIncomingBatch);
+      _incomingSub = widget.platformIoPort.incomingSourceBatches.listen(
+        _handleIncomingBatch,
+      );
       _initialLoadFuture = _loadRecentSessions();
     }
     if (oldWidget.authPort != widget.authPort) {
@@ -177,13 +180,13 @@ class _GpxLabShellState extends State<_GpxLabShell> {
           !wasSignedIn) {
         _initialLoadFuture = _loadRecentSessions();
       }
-    });
+    }, onError: (_) {});
   }
 
   Future<bool> _checkHealthStepAvailable() async {
     try {
-      final availability =
-          await widget.platformIoPort.checkHealthAvailability();
+      final availability = await widget.platformIoPort
+          .checkHealthAvailability();
       return availability != HealthPlatformAvailability.unavailable;
     } catch (_) {
       return false;
@@ -191,47 +194,67 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   }
 
   Future<void> _initializeShell() async {
-    final rawPrefs = await widget.platformIoPort.readAppPreferences();
-    if (!mounted) return;
-
-    final prefs = CoreEngine.decodeAppPreferences(rawPrefs);
-    _onboardingCompleted = prefs.onboardingCompleted;
-    _healthConnected = prefs.healthConnected;
-    _currentUnitSystem = prefs.unitSystem;
-    _currentThemeMode = prefs.themeMode.toFlutterThemeMode();
-    widget.onPreferencesLoaded(_currentUnitSystem, _currentThemeMode);
-
-    await _initialLoadFuture;
-    if (!mounted) return;
-
-    final initialBatch =
-        await widget.platformIoPort.consumeInitialIncomingSources();
-    if (!mounted) return;
-
-    if (initialBatch != null && !initialBatch.isEmpty) {
-      setState(() {
-        _isInitialized = true;
-        _showOnboarding = false;
-      });
-      await _handleIncomingBatch(initialBatch);
-      return;
-    }
-
-    if (!prefs.onboardingCompleted) {
-      final includeHealth = await _checkHealthStepAvailable();
+    try {
+      String? rawPrefs;
+      try {
+        rawPrefs = await widget.platformIoPort.readAppPreferences();
+      } catch (_) {
+        rawPrefs = null;
+      }
       if (!mounted) return;
+
+      final prefs = CoreEngine.decodeAppPreferences(rawPrefs);
+      _onboardingCompleted = prefs.onboardingCompleted;
+      _healthConnected = prefs.healthConnected;
+      _currentUnitSystem = prefs.unitSystem;
+      _currentThemeMode = prefs.themeMode.toFlutterThemeMode();
+      widget.onPreferencesLoaded(_currentUnitSystem, _currentThemeMode);
+
+      try {
+        await _initialLoadFuture;
+      } catch (_) {
+        // Recover cleanly if initial history loading fails.
+      }
+      if (!mounted) return;
+
+      IncomingSourceBatch? initialBatch;
+      try {
+        initialBatch = await widget.platformIoPort
+            .consumeInitialIncomingSources();
+      } catch (_) {
+        initialBatch = null;
+      }
+      if (!mounted) return;
+
+      if (initialBatch != null && !initialBatch.isEmpty) {
+        setState(() {
+          _isInitialized = true;
+          _showOnboarding = false;
+        });
+        await _handleIncomingBatch(initialBatch);
+        return;
+      }
+
+      if (!prefs.onboardingCompleted) {
+        final includeHealth = await _checkHealthStepAvailable();
+        if (!mounted) return;
+        setState(() {
+          _includeHealthStep = includeHealth;
+          _showOnboarding = true;
+          _isInitialized = true;
+        });
+        return;
+      }
+
       setState(() {
-        _includeHealthStep = includeHealth;
-        _showOnboarding = true;
+        _showOnboarding = false;
         _isInitialized = true;
       });
-      return;
+    } finally {
+      if (mounted && !_isInitialized) {
+        setState(() => _isInitialized = true);
+      }
     }
-
-    setState(() {
-      _showOnboarding = false;
-      _isInitialized = true;
-    });
   }
 
   Future<void> _persistPreferences({
@@ -246,9 +269,15 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         healthConnected: healthConnected ?? _healthConnected,
       ),
     );
-    _prefsWriteQueue = _prefsWriteQueue.then(
-      (_) => widget.platformIoPort.writeAppPreferences(encoded),
-    );
+    _prefsWriteQueue = _prefsWriteQueue.catchError((Object _) {}).then((
+      _,
+    ) async {
+      try {
+        await widget.platformIoPort.writeAppPreferences(encoded);
+      } catch (_) {
+        // Keep queue healthy on transient disk I/O errors.
+      }
+    });
     return _prefsWriteQueue;
   }
 
@@ -304,14 +333,19 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       }
       return;
     }
-    final raw = await widget.platformIoPort.readRecentSessionsIndex();
+    String? raw;
+    try {
+      raw = await widget.platformIoPort.readRecentSessionsIndex();
+    } catch (_) {
+      raw = null;
+    }
     if (!mounted || !_canPersistHistory) return;
     if (raw == null || raw.trim().isEmpty) {
       setState(() => _recentSessions = const []);
       return;
     }
     setState(() {
-      _recentSessions = CoreEngine.decodeRecentSessions(raw);
+      _recentSessions = CoreEngine.decodeRecentSessions(raw!);
     });
   }
 
@@ -384,7 +418,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       stitchConfig: stitchConfig,
     );
 
-    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, session);
+    final upsertResult = CoreEngine.upsertRecentSession(
+      _recentSessions,
+      session,
+    );
     if (mounted) {
       setState(() {
         _recentSessions = upsertResult.sessions;
@@ -432,7 +469,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       updatedAt: DateTime.now().toUtc(),
     );
 
-    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    final upsertResult = CoreEngine.upsertRecentSession(
+      _recentSessions,
+      updated,
+    );
     setState(() {
       _recentSessions = upsertResult.sessions;
     });
@@ -457,6 +497,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     WorkbenchSessionSnapshot snapshot,
   ) async {
     _initialEdit = snapshot.edit;
+    final currentResult = _parseResult;
+    if (currentResult != null) {
+      _parseResult = ParseResult(
+        activity: enrichedActivity,
+        summary: currentResult.summary,
+        diagnostics: currentResult.diagnostics,
+      );
+    }
     if (!_canPersistHistory) return;
     final sessionId = _activeSessionId;
     if (sessionId == null) return;
@@ -529,7 +577,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       edit: preservedEdit,
     );
 
-    final upsertResult = CoreEngine.upsertRecentSession(_recentSessions, updated);
+    final upsertResult = CoreEngine.upsertRecentSession(
+      _recentSessions,
+      updated,
+    );
     setState(() {
       _recentSessions = upsertResult.sessions;
     });
@@ -568,21 +619,22 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             'Cached Source File "${ref.fileName}" is missing from local storage.',
           );
         }
-        pickedFiles.add(
-          PickedSourceFile(fileName: ref.fileName, bytes: bytes),
-        );
+        pickedFiles.add(PickedSourceFile(fileName: ref.fileName, bytes: bytes));
       }
 
-      final parsedList = await Future.wait(
-        pickedFiles.map(_parsePickedFile),
-      );
+      final parsedList = await Future.wait(pickedFiles.map(_parsePickedFile));
       if (!mounted) return;
 
-      final touched = session.copyWith(updatedAt: DateTime.now().toUtc());
-      final upsertResult =
-          CoreEngine.upsertRecentSession(_recentSessions, touched);
+      final ParseResult nextResult;
+      final String nextFileName;
+      List<BlendSource>? nextBlendSources;
+      BlendConfiguration? nextBlendConfig;
+      List<StitchSource>? nextStitchSources;
+      List<StitchedPartInfo>? nextStitchParts;
+      StitchConfiguration? nextStitchConfig;
 
-      if (session.mode == RecentSessionMode.blended && pickedFiles.length >= 2) {
+      if (session.mode == RecentSessionMode.blended &&
+          pickedFiles.length >= 2) {
         final sources = <BlendSource>[
           for (var i = 0; i < pickedFiles.length; i++)
             BlendSource(
@@ -592,24 +644,18 @@ class _GpxLabShellState extends State<_GpxLabShell> {
               diagnostics: parsedList[i].diagnostics,
             ),
         ];
-        final config = session.blendConfig ??
+        final config =
+            session.blendConfig ??
             CoreEngine.defaultBlendConfiguration(sources);
-        final blended =
-            await CoreEngine.blendActivitiesInIsolate(sources, config);
+        final blended = await CoreEngine.blendActivitiesInIsolate(
+          sources,
+          config,
+        );
         if (!mounted) return;
-        setState(() {
-          _recentSessions = upsertResult.sessions;
-          _activeSessionId = session.id;
-          _initialEdit = session.edit;
-          _parseResult = blended;
-          _sourceFileName = '${sources.length} Blended Files';
-          _blendSources = sources;
-          _blendConfig = config;
-          _stitchSources = null;
-          _stitchParts = null;
-          _stitchConfig = null;
-          _isLoading = false;
-        });
+        nextResult = blended;
+        nextFileName = '${sources.length} Blended Files';
+        nextBlendSources = sources;
+        nextBlendConfig = config;
       } else if (session.mode == RecentSessionMode.stitched &&
           pickedFiles.length >= 2) {
         final sources = <StitchSource>[
@@ -622,42 +668,53 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             ),
         ];
         final config = session.stitchConfig ?? const StitchConfiguration();
-        final stitched =
-            await CoreEngine.stitchActivitiesInIsolate(sources, config);
+        final stitched = await CoreEngine.stitchActivitiesInIsolate(
+          sources,
+          config,
+        );
         if (!mounted) return;
-        setState(() {
-          _recentSessions = upsertResult.sessions;
-          _activeSessionId = session.id;
-          _initialEdit = session.edit;
-          _parseResult = stitched.asParseResult;
-          _sourceFileName = '${stitched.parts.length} Stitched Parts';
-          _blendSources = null;
-          _blendConfig = null;
-          _stitchSources = sources;
-          _stitchParts = stitched.parts;
-          _stitchConfig = config;
-          _isLoading = false;
-        });
+        nextResult = stitched.asParseResult;
+        nextFileName = '${stitched.parts.length} Stitched Parts';
+        nextStitchSources = sources;
+        nextStitchParts = stitched.parts;
+        nextStitchConfig = config;
       } else {
-        setState(() {
-          _recentSessions = upsertResult.sessions;
-          _activeSessionId = session.id;
-          _initialEdit = session.edit;
-          _parseResult = parsedList.first;
-          _sourceFileName = pickedFiles.first.fileName;
-          _blendSources = null;
-          _blendConfig = null;
-          _stitchSources = null;
-          _stitchParts = null;
-          _stitchConfig = null;
-          _isLoading = false;
-        });
+        nextResult = parsedList.first;
+        nextFileName = pickedFiles.first.fileName;
       }
 
-      await _persistRecentSessions(
-        upsertResult.sessions,
-        pruned: upsertResult.pruned,
-      );
+      final canPersist = _canPersistHistory;
+      final touched = session.copyWith(updatedAt: DateTime.now().toUtc());
+      final upsertResult = canPersist
+          ? CoreEngine.upsertRecentSession(_recentSessions, touched)
+          : null;
+
+      setState(() {
+        if (canPersist && upsertResult != null) {
+          _recentSessions = upsertResult.sessions;
+          _activeSessionId = session.id;
+        } else {
+          _recentSessions = const [];
+          _activeSessionId = null;
+        }
+        _workbenchInstanceId++;
+        _initialEdit = session.edit;
+        _parseResult = nextResult;
+        _sourceFileName = nextFileName;
+        _blendSources = nextBlendSources;
+        _blendConfig = nextBlendConfig;
+        _stitchSources = nextStitchSources;
+        _stitchParts = nextStitchParts;
+        _stitchConfig = nextStitchConfig;
+        _isLoading = false;
+      });
+
+      if (canPersist && upsertResult != null) {
+        await _persistRecentSessions(
+          upsertResult.sessions,
+          pruned: upsertResult.pruned,
+        );
+      }
     } on ActivityParseException catch (e) {
       if (!mounted) return;
       _resetToStartWithError(e.message);
@@ -669,8 +726,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _deleteRecentSession(RecentSession session) async {
     await _initialLoadFuture;
-    final remaining =
-        CoreEngine.removeRecentSession(_recentSessions, session.id);
+    final remaining = CoreEngine.removeRecentSession(
+      _recentSessions,
+      session.id,
+    );
     setState(() {
       _recentSessions = remaining;
       if (_activeSessionId == session.id) {
@@ -700,6 +759,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       _stitchSources = null;
       _stitchParts = null;
       _stitchConfig = null;
+      _showOnboarding = false;
+      _isReplayingOnboarding = false;
       _isLoading = false;
       _errorMessage = message;
     });
@@ -727,6 +788,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     }
 
     setState(() {
+      _showOnboarding = false;
+      _isReplayingOnboarding = false;
       _isLoading = true;
       _errorMessage = null;
     });
@@ -747,6 +810,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         );
         if (!mounted) return;
         setState(() {
+          _workbenchInstanceId++;
           _parseResult = result;
           _sourceFileName = picked.fileName;
           _initialEdit = null;
@@ -761,9 +825,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         return;
       }
 
-      final parsedList = await Future.wait(
-        batch.files.map(_parsePickedFile),
-      );
+      final parsedList = await Future.wait(batch.files.map(_parsePickedFile));
       if (!mounted) return;
       final entries = [
         for (var i = 0; i < batch.files.length; i++)
@@ -834,8 +896,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
                     ? const Key('recommended-mode-channelBlending')
                     : null,
                 colors: colors,
-                onTap: () => Navigator.of(dialogContext)
-                    .pop(MultiFileCombinationMode.channelBlending),
+                onTap: () => Navigator.of(
+                  dialogContext,
+                ).pop(MultiFileCombinationMode.channelBlending),
               ),
               const SizedBox(height: 10),
               _ModeChoiceCard(
@@ -848,8 +911,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
                     ? const Key('recommended-mode-sequentialStitching')
                     : null,
                 colors: colors,
-                onTap: () => Navigator.of(dialogContext)
-                    .pop(MultiFileCombinationMode.sequentialStitching),
+                onTap: () => Navigator.of(
+                  dialogContext,
+                ).pop(MultiFileCombinationMode.sequentialStitching),
               ),
             ],
           ),
@@ -912,6 +976,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       );
       if (!mounted) return;
       setState(() {
+        _workbenchInstanceId++;
         _parseResult = result;
         _sourceFileName = picked.fileName;
         _initialEdit = null;
@@ -962,8 +1027,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     });
 
     try {
-      final payload =
-          await widget.platformIoPort.readHealthWorkoutPayload(selected);
+      final payload = await widget.platformIoPort.readHealthWorkoutPayload(
+        selected,
+      );
       if (!mounted) return;
 
       final result = await CoreEngine.assembleHealthWorkoutInIsolate(payload);
@@ -996,6 +1062,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       }
 
       setState(() {
+        _workbenchInstanceId++;
         _parseResult = result;
         _sourceFileName = fileName;
         _initialEdit = null;
@@ -1023,7 +1090,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   }
 
   Future<List<({PickedSourceFile file, ParseResult parsed})>?>
-      _pickAndParseMultipleSources({
+  _pickAndParseMultipleSources({
     required String minCountError,
     required String failureAction,
   }) async {
@@ -1050,9 +1117,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         _validateIncomingFile(file);
       }
 
-      final parsedList = await Future.wait(
-        pickedList.map(_parsePickedFile),
-      );
+      final parsedList = await Future.wait(pickedList.map(_parsePickedFile));
       return [
         for (var i = 0; i < pickedList.length; i++)
           (file: pickedList[i], parsed: parsedList[i]),
@@ -1097,7 +1162,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
           ),
       ];
       final config = CoreEngine.defaultBlendConfiguration(sources);
-      final blended = await CoreEngine.blendActivitiesInIsolate(sources, config);
+      final blended = await CoreEngine.blendActivitiesInIsolate(
+        sources,
+        config,
+      );
       if (!mounted) return;
       final sessionId = await _recordNewSession(
         mode: RecentSessionMode.blended,
@@ -1107,6 +1175,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       );
       if (!mounted) return;
       setState(() {
+        _workbenchInstanceId++;
         _parseResult = blended;
         _sourceFileName = '${sources.length} Blended Files';
         _initialEdit = null;
@@ -1163,6 +1232,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       );
       if (!mounted) return;
       setState(() {
+        _workbenchInstanceId++;
         _parseResult = stitched.asParseResult;
         _sourceFileName = '${stitched.parts.length} Stitched Parts';
         _initialEdit = null;
@@ -1220,76 +1290,81 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       );
     }
 
-    if (_showOnboarding) {
-      return OnboardingScreen(
-        platformIoPort: widget.platformIoPort,
-        authPort: widget.authPort,
-        unitSystem: _currentUnitSystem,
-        themeMode: _currentThemeMode,
-        includeHealthStep: _includeHealthStep,
-        initialHealthConnected: _healthConnected,
-        isReplay: _isReplayingOnboarding,
-        visuals: widget.onboardingVisuals,
-        onUnitSystemChanged: _handleUnitSystemChanged,
-        onThemeModeChanged: _handleThemeModeChanged,
-        onHealthConnected: _handleHealthConnected,
-        onComplete: _completeOrSkipOnboarding,
-        onSkip: _completeOrSkipOnboarding,
-      );
-    }
-
     final result = _parseResult;
-    if (result == null) {
-      return StartScreen(
-        onImportTap: _importSourceFile,
-        onHealthImportTap: _importFromHealth,
-        onBlendTap: _importBlendSources,
-        onStitchTap: _importStitchSources,
-        recentSessions: _recentSessions,
-        onOpenSession: _openRecentSession,
-        onDeleteSession: _deleteRecentSession,
-        onClearHistory: _clearHistory,
-        unitSystem: _currentUnitSystem,
-        themeMode: _currentThemeMode,
-        onUnitSystemChanged: _handleUnitSystemChanged,
-        onThemeModeChanged: _handleThemeModeChanged,
-        onReplayOnboarding: _startReplayOnboarding,
-        isLoading: _isLoading,
-        errorMessage: _errorMessage,
-      );
-    }
+    final activeScreen = result == null
+        ? StartScreen(
+            onImportTap: _importSourceFile,
+            onHealthImportTap: _importFromHealth,
+            onBlendTap: _importBlendSources,
+            onStitchTap: _importStitchSources,
+            recentSessions: _recentSessions,
+            onOpenSession: _openRecentSession,
+            onDeleteSession: _deleteRecentSession,
+            onClearHistory: _clearHistory,
+            unitSystem: _currentUnitSystem,
+            themeMode: _currentThemeMode,
+            onUnitSystemChanged: _handleUnitSystemChanged,
+            onThemeModeChanged: _handleThemeModeChanged,
+            onReplayOnboarding: _startReplayOnboarding,
+            isLoading: _isLoading,
+            errorMessage: _errorMessage,
+          )
+        : WorkbenchScreen(
+            key: ValueKey(_workbenchInstanceId),
+            initialResult: result,
+            sourceFileName: _sourceFileName ?? 'activity.gpx',
+            initialEdit: _initialEdit,
+            onSessionEdited: _handleSessionEdited,
+            onActivityEnriched: _handleActivityEnriched,
+            onSessionExported: _handleSessionExported,
+            blendSources: _blendSources,
+            initialBlendConfig: _blendConfig,
+            stitchSources: _stitchSources,
+            initialStitchParts: _stitchParts,
+            initialStitchConfig: _stitchConfig,
+            platformIoPort: widget.platformIoPort,
+            unitSystem: _currentUnitSystem,
+            themeMode: _currentThemeMode,
+            onUnitSystemChanged: _handleUnitSystemChanged,
+            onThemeModeChanged: _handleThemeModeChanged,
+            onReplayOnboarding: _startReplayOnboarding,
+            onClose: () => setState(() {
+              _parseResult = null;
+              _sourceFileName = null;
+              _initialEdit = null;
+              _activeSessionId = null;
+              _blendSources = null;
+              _blendConfig = null;
+              _stitchSources = null;
+              _stitchParts = null;
+              _stitchConfig = null;
+              _errorMessage = null;
+            }),
+          );
 
-    return WorkbenchScreen(
-      key: ValueKey(result),
-      initialResult: result,
-      sourceFileName: _sourceFileName ?? 'activity.gpx',
-      initialEdit: _initialEdit,
-      onSessionEdited: _handleSessionEdited,
-      onActivityEnriched: _handleActivityEnriched,
-      onSessionExported: _handleSessionExported,
-      blendSources: _blendSources,
-      initialBlendConfig: _blendConfig,
-      stitchSources: _stitchSources,
-      initialStitchParts: _stitchParts,
-      initialStitchConfig: _stitchConfig,
-      platformIoPort: widget.platformIoPort,
-      unitSystem: _currentUnitSystem,
-      themeMode: _currentThemeMode,
-      onUnitSystemChanged: _handleUnitSystemChanged,
-      onThemeModeChanged: _handleThemeModeChanged,
-      onReplayOnboarding: _startReplayOnboarding,
-      onClose: () => setState(() {
-        _parseResult = null;
-        _sourceFileName = null;
-        _initialEdit = null;
-        _activeSessionId = null;
-        _blendSources = null;
-        _blendConfig = null;
-        _stitchSources = null;
-        _stitchParts = null;
-        _stitchConfig = null;
-        _errorMessage = null;
-      }),
+    return Stack(
+      children: [
+        TickerMode(
+          enabled: !_showOnboarding,
+          child: Offstage(offstage: _showOnboarding, child: activeScreen),
+        ),
+        if (_showOnboarding)
+          OnboardingScreen(
+            platformIoPort: widget.platformIoPort,
+            authPort: widget.authPort,
+            unitSystem: _currentUnitSystem,
+            themeMode: _currentThemeMode,
+            includeHealthStep: _includeHealthStep,
+            initialHealthConnected: _healthConnected,
+            isReplay: _isReplayingOnboarding,
+            visuals: widget.onboardingVisuals,
+            onUnitSystemChanged: _handleUnitSystemChanged,
+            onThemeModeChanged: _handleThemeModeChanged,
+            onHealthConnected: _handleHealthConnected,
+            onComplete: _completeOrSkipOnboarding,
+            onSkip: _completeOrSkipOnboarding,
+          ),
+      ],
     );
   }
 }
@@ -1320,7 +1395,9 @@ class _ModeChoiceCard extends StatelessWidget {
     final theme = Theme.of(context);
     return Card(
       margin: EdgeInsets.zero,
-      color: isRecommended ? colors.primaryContainer : colors.surfaceContainerLow,
+      color: isRecommended
+          ? colors.primaryContainer
+          : colors.surfaceContainerLow,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
