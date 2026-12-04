@@ -148,6 +148,7 @@ mixin InMemoryRecentSessionsPortMixin on Object
 
 /// Opens the bottom-right Speed-Dial FAB on the home screen and taps [actionKey].
 Future<void> tapSpeedDialAction(WidgetTester tester, Key actionKey) async {
+  await tester.pumpAndSettle();
   await tester.tap(find.byKey(const Key('speed-dial-fab')));
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(actionKey));

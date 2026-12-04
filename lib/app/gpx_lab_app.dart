@@ -4,11 +4,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
+import '../port/auth_port.dart';
 import '../port/device_platform_io_port.dart';
 import '../port/platform_io_port.dart';
-import 'activity_formatters.dart';
 import 'gpx_lab_theme.dart';
 import 'health_import_sheet.dart';
+import 'onboarding_screen.dart';
+import 'onboarding_visuals.dart';
 import 'start_screen.dart';
 import 'workbench_screen.dart';
 
@@ -16,9 +18,13 @@ class GpxLabApp extends StatefulWidget {
   const GpxLabApp({
     super.key,
     this.platformIoPort,
+    this.authPort,
+    this.onboardingVisuals = const OnboardingVisuals(),
   });
 
   final PlatformIoPort? platformIoPort;
+  final AuthPort? authPort;
+  final OnboardingVisuals onboardingVisuals;
 
   @override
   State<GpxLabApp> createState() => _GpxLabAppState();
@@ -27,6 +33,14 @@ class GpxLabApp extends StatefulWidget {
 class _GpxLabAppState extends State<GpxLabApp> {
   UnitSystem _unitSystem = UnitSystem.metric;
   ThemeMode _themeMode = ThemeMode.system;
+
+  void _applyPreferences(UnitSystem unitSystem, ThemeMode themeMode) {
+    if (_unitSystem == unitSystem && _themeMode == themeMode) return;
+    setState(() {
+      _unitSystem = unitSystem;
+      _themeMode = themeMode;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,8 +51,11 @@ class _GpxLabAppState extends State<GpxLabApp> {
       darkTheme: GpxLabTheme.dark(),
       home: _GpxLabShell(
         platformIoPort: widget.platformIoPort ?? const DevicePlatformIoPort(),
+        authPort: widget.authPort ?? const StubAuthPort(),
+        onboardingVisuals: widget.onboardingVisuals,
         unitSystem: _unitSystem,
         themeMode: _themeMode,
+        onPreferencesLoaded: _applyPreferences,
         onUnitSystemChanged: (units) => setState(() => _unitSystem = units),
         onThemeModeChanged: (mode) => setState(() => _themeMode = mode),
       ),
@@ -49,15 +66,22 @@ class _GpxLabAppState extends State<GpxLabApp> {
 class _GpxLabShell extends StatefulWidget {
   const _GpxLabShell({
     required this.platformIoPort,
+    required this.authPort,
+    required this.onboardingVisuals,
     required this.unitSystem,
     required this.themeMode,
+    required this.onPreferencesLoaded,
     required this.onUnitSystemChanged,
     required this.onThemeModeChanged,
   });
 
   final PlatformIoPort platformIoPort;
+  final AuthPort authPort;
+  final OnboardingVisuals onboardingVisuals;
   final UnitSystem unitSystem;
   final ThemeMode themeMode;
+  final void Function(UnitSystem unitSystem, ThemeMode themeMode)
+      onPreferencesLoaded;
   final ValueChanged<UnitSystem> onUnitSystemChanged;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
@@ -78,14 +102,29 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   List<RecentSession> _recentSessions = const [];
   Future<void>? _initialLoadFuture;
   Future<void> _persistQueue = Future<void>.value();
+  Future<void> _prefsWriteQueue = Future<void>.value();
   int _sessionSeq = 0;
+  bool _isInitialized = false;
+  bool _showOnboarding = false;
+  bool _isReplayingOnboarding = false;
+  bool _includeHealthStep = false;
+  bool _onboardingCompleted = false;
+  bool _healthConnected = false;
+  late UnitSystem _currentUnitSystem = widget.unitSystem;
+  late ThemeMode _currentThemeMode = widget.themeMode;
+  late AuthState _authState;
   bool _isLoading = false;
   String? _errorMessage;
   StreamSubscription<IncomingSourceBatch>? _incomingSub;
+  StreamSubscription<AuthState>? _authSub;
+
+  bool get _canPersistHistory =>
+      !widget.authPort.isHistoryGatingActive || _authState.isSignedIn;
 
   @override
   void initState() {
     super.initState();
+    _subscribeToAuth(widget.authPort);
     _incomingSub =
         widget.platformIoPort.incomingSourceBatches.listen(_handleIncomingBatch);
     _initialLoadFuture = _loadRecentSessions();
@@ -95,10 +134,21 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   @override
   void didUpdateWidget(covariant _GpxLabShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.unitSystem != widget.unitSystem) {
+      _currentUnitSystem = widget.unitSystem;
+    }
+    if (oldWidget.themeMode != widget.themeMode) {
+      _currentThemeMode = widget.themeMode;
+    }
     if (oldWidget.platformIoPort != widget.platformIoPort) {
       _incomingSub?.cancel();
       _incomingSub = widget.platformIoPort.incomingSourceBatches
           .listen(_handleIncomingBatch);
+      _initialLoadFuture = _loadRecentSessions();
+    }
+    if (oldWidget.authPort != widget.authPort) {
+      _authSub?.cancel();
+      _subscribeToAuth(widget.authPort);
       _initialLoadFuture = _loadRecentSessions();
     }
   }
@@ -106,17 +156,156 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   @override
   void dispose() {
     _incomingSub?.cancel();
+    _authSub?.cancel();
     super.dispose();
   }
 
+  void _subscribeToAuth(AuthPort authPort) {
+    _authState = authPort.currentState;
+    _authSub = authPort.authStateChanges.listen((nextState) {
+      if (!mounted) return;
+      final wasSignedIn = _authState.isSignedIn;
+      setState(() {
+        _authState = nextState;
+        if (authPort.isHistoryGatingActive && !nextState.isSignedIn) {
+          _recentSessions = const [];
+          _activeSessionId = null;
+        }
+      });
+      if (authPort.isHistoryGatingActive &&
+          nextState.isSignedIn &&
+          !wasSignedIn) {
+        _initialLoadFuture = _loadRecentSessions();
+      }
+    });
+  }
+
+  Future<bool> _checkHealthStepAvailable() async {
+    try {
+      final availability =
+          await widget.platformIoPort.checkHealthAvailability();
+      return availability != HealthPlatformAvailability.unavailable;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _initializeShell() async {
+    final rawPrefs = await widget.platformIoPort.readAppPreferences();
+    if (!mounted) return;
+
+    final prefs = CoreEngine.decodeAppPreferences(rawPrefs);
+    _onboardingCompleted = prefs.onboardingCompleted;
+    _healthConnected = prefs.healthConnected;
+    _currentUnitSystem = prefs.unitSystem;
+    _currentThemeMode = prefs.themeMode.toFlutterThemeMode();
+    widget.onPreferencesLoaded(_currentUnitSystem, _currentThemeMode);
+
     await _initialLoadFuture;
-    await _consumeInitialIncomingSources();
+    if (!mounted) return;
+
+    final initialBatch =
+        await widget.platformIoPort.consumeInitialIncomingSources();
+    if (!mounted) return;
+
+    if (initialBatch != null && !initialBatch.isEmpty) {
+      setState(() {
+        _isInitialized = true;
+        _showOnboarding = false;
+      });
+      await _handleIncomingBatch(initialBatch);
+      return;
+    }
+
+    if (!prefs.onboardingCompleted) {
+      final includeHealth = await _checkHealthStepAvailable();
+      if (!mounted) return;
+      setState(() {
+        _includeHealthStep = includeHealth;
+        _showOnboarding = true;
+        _isInitialized = true;
+      });
+      return;
+    }
+
+    setState(() {
+      _showOnboarding = false;
+      _isInitialized = true;
+    });
+  }
+
+  Future<void> _persistPreferences({
+    bool? onboardingCompleted,
+    bool? healthConnected,
+  }) {
+    final encoded = CoreEngine.encodeAppPreferences(
+      AppPreferences(
+        unitSystem: _currentUnitSystem,
+        themeMode: _currentThemeMode.toAppThemeMode(),
+        onboardingCompleted: onboardingCompleted ?? _onboardingCompleted,
+        healthConnected: healthConnected ?? _healthConnected,
+      ),
+    );
+    _prefsWriteQueue = _prefsWriteQueue.then(
+      (_) => widget.platformIoPort.writeAppPreferences(encoded),
+    );
+    return _prefsWriteQueue;
+  }
+
+  void _handleUnitSystemChanged(UnitSystem next) {
+    _currentUnitSystem = next;
+    widget.onUnitSystemChanged(next);
+    unawaited(_persistPreferences());
+  }
+
+  void _handleThemeModeChanged(ThemeMode next) {
+    _currentThemeMode = next;
+    widget.onThemeModeChanged(next);
+    unawaited(_persistPreferences());
+  }
+
+  void _handleHealthConnected() {
+    if (_healthConnected) return;
+    setState(() => _healthConnected = true);
+    unawaited(_persistPreferences(healthConnected: true));
+  }
+
+  Future<void> _completeOrSkipOnboarding() async {
+    final shouldPersistCompletion =
+        !_isReplayingOnboarding || !_onboardingCompleted;
+    if (shouldPersistCompletion) {
+      _onboardingCompleted = true;
+    }
+    setState(() {
+      _showOnboarding = false;
+      _isReplayingOnboarding = false;
+    });
+    if (shouldPersistCompletion) {
+      await _persistPreferences(onboardingCompleted: true);
+    }
+  }
+
+  Future<void> _startReplayOnboarding() async {
+    final includeHealth = await _checkHealthStepAvailable();
+    if (!mounted) return;
+    setState(() {
+      _isReplayingOnboarding = true;
+      _includeHealthStep = includeHealth;
+      _showOnboarding = true;
+    });
   }
 
   Future<void> _loadRecentSessions() async {
+    if (!_canPersistHistory) {
+      if (mounted) {
+        setState(() => _recentSessions = const []);
+      } else {
+        _recentSessions = const [];
+      }
+      return;
+    }
     final raw = await widget.platformIoPort.readRecentSessionsIndex();
-    if (!mounted) return;
+    if (!mounted || !_canPersistHistory) return;
     if (raw == null || raw.trim().isEmpty) {
       setState(() => _recentSessions = const []);
       return;
@@ -146,7 +335,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     return '${index}_${safe.isEmpty ? 'source.gpx' : safe}';
   }
 
-  Future<String> _recordNewSession({
+  Future<String?> _recordNewSession({
     required RecentSessionMode mode,
     required List<PickedSourceFile> files,
     required ParseResult result,
@@ -154,6 +343,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     StitchConfiguration? stitchConfig,
   }) async {
     await _initialLoadFuture;
+    if (!_canPersistHistory) return null;
     final now = DateTime.now().toUtc();
     final sessionId = 'session-${now.microsecondsSinceEpoch}-${_sessionSeq++}';
     final refs = <RecentSessionSourceRef>[];
@@ -215,6 +405,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     ExportFormat? lastExportFormat,
     bool clearLastExportFormat = false,
   }) {
+    _initialEdit = snapshot.edit;
+    if (snapshot.blendConfig != null) {
+      _blendConfig = snapshot.blendConfig;
+    }
+    if (snapshot.stitchConfig != null) {
+      _stitchConfig = snapshot.stitchConfig;
+    }
+    if (!_canPersistHistory) return;
     final sessionId = _activeSessionId;
     if (sessionId == null) return;
     final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
@@ -258,6 +456,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     Activity enrichedActivity,
     WorkbenchSessionSnapshot snapshot,
   ) async {
+    _initialEdit = snapshot.edit;
+    if (!_canPersistHistory) return;
     final sessionId = _activeSessionId;
     if (sessionId == null) return;
     final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
@@ -489,12 +689,6 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     await widget.platformIoPort.clearAllRecentSessionFiles();
   }
 
-  Future<void> _consumeInitialIncomingSources() async {
-    final batch = await widget.platformIoPort.consumeInitialIncomingSources();
-    if (!mounted || batch == null || batch.isEmpty) return;
-    await _handleIncomingBatch(batch);
-  }
-
   void _resetToStartWithError(String message) {
     setState(() {
       _parseResult = null;
@@ -717,6 +911,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         result: result,
       );
       if (!mounted) return;
+      if (!_healthConnected) {
+        _healthConnected = true;
+        unawaited(_persistPreferences(healthConnected: true));
+      }
+
       setState(() {
         _parseResult = result;
         _sourceFileName = picked.fileName;
@@ -758,7 +957,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     final selected = await showHealthImportSheet(
       context,
       platformIoPort: widget.platformIoPort,
-      unitSystem: widget.unitSystem,
+      unitSystem: _currentUnitSystem,
     );
     if (!mounted || selected == null) return;
 
@@ -795,6 +994,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         result: result,
       );
       if (!mounted) return;
+
+      if (!_healthConnected) {
+        _healthConnected = true;
+        unawaited(_persistPreferences(healthConnected: true));
+      }
 
       setState(() {
         _parseResult = result;
@@ -1014,6 +1218,31 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_isInitialized) {
+      return const Scaffold(
+        key: Key('app-loading-frame'),
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_showOnboarding) {
+      return OnboardingScreen(
+        platformIoPort: widget.platformIoPort,
+        authPort: widget.authPort,
+        unitSystem: _currentUnitSystem,
+        themeMode: _currentThemeMode,
+        includeHealthStep: _includeHealthStep,
+        initialHealthConnected: _healthConnected,
+        isReplay: _isReplayingOnboarding,
+        visuals: widget.onboardingVisuals,
+        onUnitSystemChanged: _handleUnitSystemChanged,
+        onThemeModeChanged: _handleThemeModeChanged,
+        onHealthConnected: _handleHealthConnected,
+        onComplete: _completeOrSkipOnboarding,
+        onSkip: _completeOrSkipOnboarding,
+      );
+    }
+
     final result = _parseResult;
     if (result == null) {
       return StartScreen(
@@ -1025,10 +1254,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         onOpenSession: _openRecentSession,
         onDeleteSession: _deleteRecentSession,
         onClearHistory: _clearHistory,
-        unitSystem: widget.unitSystem,
-        themeMode: widget.themeMode,
-        onUnitSystemChanged: widget.onUnitSystemChanged,
-        onThemeModeChanged: widget.onThemeModeChanged,
+        unitSystem: _currentUnitSystem,
+        themeMode: _currentThemeMode,
+        onUnitSystemChanged: _handleUnitSystemChanged,
+        onThemeModeChanged: _handleThemeModeChanged,
+        onReplayOnboarding: _startReplayOnboarding,
         isLoading: _isLoading,
         errorMessage: _errorMessage,
       );
@@ -1048,10 +1278,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       initialStitchParts: _stitchParts,
       initialStitchConfig: _stitchConfig,
       platformIoPort: widget.platformIoPort,
-      unitSystem: widget.unitSystem,
-      themeMode: widget.themeMode,
-      onUnitSystemChanged: widget.onUnitSystemChanged,
-      onThemeModeChanged: widget.onThemeModeChanged,
+      unitSystem: _currentUnitSystem,
+      themeMode: _currentThemeMode,
+      onUnitSystemChanged: _handleUnitSystemChanged,
+      onThemeModeChanged: _handleThemeModeChanged,
+      onReplayOnboarding: _startReplayOnboarding,
       onClose: () => setState(() {
         _parseResult = null;
         _sourceFileName = null;
