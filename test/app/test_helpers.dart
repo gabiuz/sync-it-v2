@@ -64,9 +64,40 @@ mixin InMemoryRecentSessionsPortMixin on Object
   String? appPreferencesJson = CoreEngine.encodeAppPreferences(
     const AppPreferences(onboardingCompleted: true),
   );
-  String? recentSessionsIndexJson;
-  final Map<String, Map<String, Uint8List>> cachedSessionFiles =
-      <String, Map<String, Uint8List>>{};
+  final Map<String, String> recentSessionsIndexByAccount = <String, String>{};
+  final Map<String, Map<String, Map<String, Uint8List>>>
+      cachedSessionFilesByAccount =
+      <String, Map<String, Map<String, Uint8List>>>{};
+
+  static String _accountKey(String? accountId) => accountId?.trim() ?? '';
+
+  String? get recentSessionsIndexJson => recentSessionsIndexByAccount[''];
+  set recentSessionsIndexJson(String? value) {
+    setRecentSessionsIndexForAccount(null, value);
+  }
+
+  Map<String, Map<String, Uint8List>> get cachedSessionFiles =>
+      cachedSessionFilesForAccount(null);
+
+  String? recentSessionsIndexForAccount(String? accountId) =>
+      recentSessionsIndexByAccount[_accountKey(accountId)];
+
+  void setRecentSessionsIndexForAccount(String? accountId, String? json) {
+    final key = _accountKey(accountId);
+    if (json == null) {
+      recentSessionsIndexByAccount.remove(key);
+    } else {
+      recentSessionsIndexByAccount[key] = json;
+    }
+  }
+
+  Map<String, Map<String, Uint8List>> cachedSessionFilesForAccount(
+    String? accountId,
+  ) =>
+      cachedSessionFilesByAccount.putIfAbsent(
+        _accountKey(accountId),
+        () => <String, Map<String, Uint8List>>{},
+      );
 
   @override
   Future<String?> readAppPreferences() async => appPreferencesJson;
@@ -77,11 +108,15 @@ mixin InMemoryRecentSessionsPortMixin on Object
   }
 
   @override
-  Future<String?> readRecentSessionsIndex() async => recentSessionsIndexJson;
+  Future<String?> readRecentSessionsIndex({String? accountId}) async =>
+      recentSessionsIndexForAccount(accountId);
 
   @override
-  Future<void> writeRecentSessionsIndex(String json) async {
-    recentSessionsIndexJson = json;
+  Future<void> writeRecentSessionsIndex(
+    String json, {
+    String? accountId,
+  }) async {
+    setRecentSessionsIndexForAccount(accountId, json);
   }
 
   @override
@@ -89,28 +124,35 @@ mixin InMemoryRecentSessionsPortMixin on Object
     required String sessionId,
     required String storedFileName,
     required Uint8List bytes,
+    String? accountId,
   }) async {
-    cachedSessionFiles.putIfAbsent(sessionId, () => <String, Uint8List>{})[
-        storedFileName] = bytes;
+    cachedSessionFilesForAccount(accountId)
+        .putIfAbsent(sessionId, () => <String, Uint8List>{})[storedFileName] =
+        bytes;
   }
 
   @override
   Future<Uint8List?> readRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
+    String? accountId,
   }) async {
-    return cachedSessionFiles[sessionId]?[storedFileName];
+    return cachedSessionFilesForAccount(accountId)[sessionId]?[storedFileName];
   }
 
   @override
-  Future<void> deleteRecentSessionFiles(String sessionId) async {
-    cachedSessionFiles.remove(sessionId);
+  Future<void> deleteRecentSessionFiles(
+    String sessionId, {
+    String? accountId,
+  }) async {
+    cachedSessionFilesForAccount(accountId).remove(sessionId);
   }
 
   @override
-  Future<void> clearAllRecentSessionFiles() async {
-    recentSessionsIndexJson = null;
-    cachedSessionFiles.clear();
+  Future<void> clearAllRecentSessionFiles({String? accountId}) async {
+    final key = _accountKey(accountId);
+    recentSessionsIndexByAccount.remove(key);
+    cachedSessionFilesByAccount.remove(key);
   }
 
   @override

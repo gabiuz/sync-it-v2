@@ -29,9 +29,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlin.reflect.KClass
@@ -40,6 +43,12 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
     companion object {
         const val CHANNEL_NAME = "com.gabiuz.gpx_lab/health"
         private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
+        private const val MAX_QUERY_PAGES = 50
+        private const val MAX_RECORDS_PER_QUERY = 100_000
+        private const val MAX_ROUTE_POINTS = 100_000
+        private const val MAX_TIME_SPAN_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
+        private const val READ_TIMEOUT_MS = 30_000L
+        private const val ROUTE_CONSENT_TIMEOUT_MS = 60_000L
 
         private val REQUIRED_PERMISSIONS: Set<String> = setOf(
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
@@ -126,7 +135,9 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             pendingRouteDeferred = deferred
             try {
                 exerciseRouteLauncher.launch(sessionId)
-                deferred.await()
+                withTimeoutOrNull(ROUTE_CONSENT_TIMEOUT_MS) {
+                    deferred.await()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -143,23 +154,43 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         recordType: KClass<T>,
         timeRangeFilter: TimeRangeFilter,
         dataOriginFilter: Set<DataOrigin> = emptySet(),
+        maxPages: Int = MAX_QUERY_PAGES,
+        maxRecords: Int = MAX_RECORDS_PER_QUERY,
+        ascendingOrder: Boolean = true,
+        allowSecurityException: Boolean = false,
     ): List<T> {
         val all = mutableListOf<T>()
         var pageToken: String? = null
+        var pageCount = 0
         do {
-            val response = runCatching {
+            val response = try {
                 client.readRecords(
                     ReadRecordsRequest(
                         recordType = recordType,
                         timeRangeFilter = timeRangeFilter,
                         dataOriginFilter = dataOriginFilter,
+                        ascendingOrder = ascendingOrder,
                         pageToken = pageToken,
                     )
                 )
-            }.getOrNull() ?: break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                if (allowSecurityException) {
+                    return emptyList()
+                }
+                throw e
+            }
+            val remaining = maxRecords - all.size
+            if (remaining <= 0) break
+            if (response.records.size > remaining) {
+                all.addAll(response.records.subList(0, remaining))
+                break
+            }
             all.addAll(response.records)
             pageToken = response.pageToken
-        } while (pageToken != null)
+            pageCount++
+        } while (pageToken != null && pageCount < maxPages && all.size < maxRecords)
         return all
     }
 
@@ -187,8 +218,10 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         val client = HealthConnectClient.getOrCreate(activity)
         scope.launch {
             try {
-                val granted = withContext(Dispatchers.IO) {
-                    client.permissionController.getGrantedPermissions()
+                val granted = withTimeout(READ_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        client.permissionController.getGrantedPermissions()
+                    }
                 }
                 val satisfied = if (requireAll) {
                     granted.containsAll(permissions)
@@ -203,8 +236,12 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                 pendingPermissionSet = permissions
                 pendingRequireAllPermissions = requireAll
                 permissionLauncher.launch(permissions)
-            } catch (_: Exception) {
-                result.success("denied")
+            } catch (_: TimeoutCancellationException) {
+                result.error("HEALTH_TIMEOUT", "Checking Health Connect permissions timed out.", null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                result.error("HEALTH_PERMISSION_ERROR", e.message, null)
             }
         }
     }
@@ -217,23 +254,28 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         }
 
         val lookbackDays = (call.argument<Int>("lookbackDays") ?: 30).coerceIn(1, 365)
+        val limit = (call.argument<Int>("limit") ?: 50).coerceIn(1, 200)
         val end = Instant.now()
         val start = end.minus(lookbackDays.toLong(), ChronoUnit.DAYS)
         val client = HealthConnectClient.getOrCreate(activity)
 
         scope.launch {
             try {
-                val workouts = withContext(Dispatchers.IO) {
-                    val sessions = readAllRecords(
-                        client = client,
-                        recordType = ExerciseSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                    )
+                val workouts = withTimeout(READ_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        val sessions = readAllRecords(
+                            client = client,
+                            recordType = ExerciseSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(start, end),
+                            maxPages = 10,
+                            maxRecords = limit,
+                            ascendingOrder = false,
+                        )
 
-                    sessions.map { session ->
+                        sessions.map { session ->
                         val window = TimeRangeFilter.between(session.startTime, session.endTime)
                         val originFilter = setOf(session.metadata.dataOrigin)
-                        val aggregate = runCatching {
+                        val aggregate = try {
                             client.aggregate(
                                 AggregateRequest(
                                     metrics = setOf(
@@ -247,7 +289,11 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                                     dataOriginFilter = originFilter,
                                 )
                             )
-                        }.getOrNull()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
 
                         val distanceMeters = aggregate?.get(DistanceRecord.DISTANCE_TOTAL)?.inMeters
                         val totalKcal = aggregate?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories
@@ -279,8 +325,13 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                             "availableChannels" to channels,
                         )
                     }
+                    }
                 }
                 result.success(workouts)
+            } catch (_: TimeoutCancellationException) {
+                result.error("HEALTH_TIMEOUT", "Reading Health Connect workouts timed out.", null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 result.error("HEALTH_READ_ERROR", e.message, null)
             }
@@ -301,6 +352,10 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             result.error("INVALID_ARGS", "Missing workout id or time range.", null)
             return
         }
+        if (endMs < startMs || (endMs - startMs) > MAX_TIME_SPAN_MS) {
+            result.error("INVALID_ARGS", "Workout time range is invalid or exceeds 7 days.", null)
+            return
+        }
 
         val start = Instant.ofEpochMilli(startMs)
         val end = Instant.ofEpochMilli(endMs)
@@ -309,104 +364,123 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
 
         scope.launch {
             try {
-                val payload = withContext(Dispatchers.IO) {
-                    val sessions = readAllRecords(
-                        client = client,
-                        recordType = ExerciseSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(
-                            start.minusSeconds(1),
-                            end.plusSeconds(1),
-                        ),
-                    )
-                    val matchedSession = sessions.firstOrNull { it.metadata.id == id }
-                    val originFilter = matchedSession?.metadata?.dataOrigin
-                        ?.let { setOf(it) } ?: emptySet()
-
-                    val routePoints = mutableListOf<Map<String, Any?>>()
-                    val routeLocations = when (val routeResult = matchedSession?.exerciseRouteResult) {
-                        is ExerciseRouteResult.Data -> routeResult.exerciseRoute.route
-                        is ExerciseRouteResult.ConsentRequired ->
-                            requestExerciseRoute(id)?.route.orEmpty()
-                        else -> emptyList()
-                    }
-                    for (loc in routeLocations) {
-                        routePoints.add(
-                            mapOf(
-                                "timestampMs" to loc.time.toEpochMilli(),
-                                "latitude" to loc.latitude,
-                                "longitude" to loc.longitude,
-                                "elevationMeters" to loc.altitude?.inMeters,
-                            )
+                val payload = withTimeout(READ_TIMEOUT_MS + ROUTE_CONSENT_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        val sessions = readAllRecords(
+                            client = client,
+                            recordType = ExerciseSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(
+                                start.minusSeconds(1),
+                                end.plusSeconds(1),
+                            ),
+                            maxPages = 5,
+                            maxRecords = 100,
                         )
-                    }
+                        val matchedSession = sessions.firstOrNull { it.metadata.id == id }
+                        val originFilter = matchedSession?.metadata?.dataOrigin
+                            ?.let { setOf(it) } ?: emptySet()
 
-                    val hrSamples = readAllRecords(client, HeartRateRecord::class, window, originFilter)
-                        .flatMap { record ->
-                            record.samples.map { sample ->
-                                mapOf<String, Any?>(
-                                    "timestampMs" to sample.time.toEpochMilli(),
-                                    "bpm" to sample.beatsPerMinute.toInt(),
+                        val routePoints = mutableListOf<Map<String, Any?>>()
+                        val routeLocations = when (val routeResult = matchedSession?.exerciseRouteResult) {
+                            is ExerciseRouteResult.Data -> routeResult.exerciseRoute.route
+                            is ExerciseRouteResult.ConsentRequired ->
+                                requestExerciseRoute(id)?.route.orEmpty()
+                            else -> emptyList()
+                        }
+                        for (loc in routeLocations.take(MAX_ROUTE_POINTS)) {
+                            routePoints.add(
+                                mapOf(
+                                    "timestampMs" to loc.time.toEpochMilli(),
+                                    "latitude" to loc.latitude,
+                                    "longitude" to loc.longitude,
+                                    "elevationMeters" to loc.altitude?.inMeters,
                                 )
-                            }
+                            )
                         }
 
-                    val cadenceSamples = readAllRecords(client, StepsCadenceRecord::class, window, originFilter)
-                        .flatMap { record ->
-                            record.samples.map { sample ->
+                        val hrSamples = readAllRecords(client, HeartRateRecord::class, window, originFilter)
+                            .asSequence()
+                            .flatMap { record ->
+                                record.samples.asSequence().map { sample ->
+                                    mapOf<String, Any?>(
+                                        "timestampMs" to sample.time.toEpochMilli(),
+                                        "bpm" to sample.beatsPerMinute.toInt(),
+                                    )
+                                }
+                            }
+                            .take(MAX_RECORDS_PER_QUERY)
+                            .toList()
+
+                        val cadenceSamples = readAllRecords(
+                            client,
+                            StepsCadenceRecord::class,
+                            window,
+                            originFilter,
+                            allowSecurityException = true,
+                        ).asSequence()
+                            .flatMap { record ->
+                                record.samples.asSequence().map { sample ->
+                                    mapOf<String, Any?>(
+                                        "timestampMs" to sample.time.toEpochMilli(),
+                                        "rpm" to sample.rate.toInt(),
+                                    )
+                                }
+                            }
+                            .take(MAX_RECORDS_PER_QUERY)
+                            .toList()
+
+                        val stepIntervals = readAllRecords(client, StepsRecord::class, window, originFilter)
+                            .map { record ->
                                 mapOf<String, Any?>(
-                                    "timestampMs" to sample.time.toEpochMilli(),
-                                    "rpm" to sample.rate.toInt(),
+                                    "startTimeMs" to record.startTime.toEpochMilli(),
+                                    "endTimeMs" to record.endTime.toEpochMilli(),
+                                    "steps" to record.count.toInt(),
                                 )
                             }
-                        }
 
-                    val stepIntervals = readAllRecords(client, StepsRecord::class, window, originFilter)
-                        .map { record ->
+                        val distanceRecords = readAllRecords(client, DistanceRecord::class, window, originFilter)
+                        var totalDistance = 0.0
+                        val distanceSamples = distanceRecords.map { record ->
+                            val meters = record.distance.inMeters
+                            totalDistance += meters
                             mapOf<String, Any?>(
                                 "startTimeMs" to record.startTime.toEpochMilli(),
                                 "endTimeMs" to record.endTime.toEpochMilli(),
-                                "steps" to record.count.toInt(),
+                                "distanceMeters" to meters,
                             )
                         }
 
-                    val distanceRecords = readAllRecords(client, DistanceRecord::class, window, originFilter)
-                    var totalDistance = 0.0
-                    val distanceSamples = distanceRecords.map { record ->
-                        val meters = record.distance.inMeters
-                        totalDistance += meters
-                        mapOf<String, Any?>(
-                            "startTimeMs" to record.startTime.toEpochMilli(),
-                            "endTimeMs" to record.endTime.toEpochMilli(),
-                            "distanceMeters" to meters,
-                        )
-                    }
-
-                    var totalCalories = readAllRecords(
-                        client,
-                        TotalCaloriesBurnedRecord::class,
-                        window,
-                        originFilter,
-                    ).sumOf { it.energy.inKilocalories }
-                    if (totalCalories <= 0.0) {
-                        totalCalories = readAllRecords(
+                        var totalCalories = readAllRecords(
                             client,
-                            ActiveCaloriesBurnedRecord::class,
+                            TotalCaloriesBurnedRecord::class,
                             window,
                             originFilter,
                         ).sumOf { it.energy.inKilocalories }
-                    }
+                        if (totalCalories <= 0.0) {
+                            totalCalories = readAllRecords(
+                                client,
+                                ActiveCaloriesBurnedRecord::class,
+                                window,
+                                originFilter,
+                            ).sumOf { it.energy.inKilocalories }
+                        }
 
-                    mapOf<String, Any?>(
-                        "routePoints" to routePoints,
-                        "heartRateSamples" to hrSamples,
-                        "cadenceSamples" to cadenceSamples,
-                        "stepIntervals" to stepIntervals,
-                        "distanceSamples" to distanceSamples,
-                        "totalDistanceMeters" to if (totalDistance > 0.0) totalDistance else null,
-                        "totalCalories" to if (totalCalories > 0.0) totalCalories.toInt() else null,
-                    )
+                        mapOf<String, Any?>(
+                            "routePoints" to routePoints,
+                            "heartRateSamples" to hrSamples,
+                            "cadenceSamples" to cadenceSamples,
+                            "stepIntervals" to stepIntervals,
+                            "distanceSamples" to distanceSamples,
+                            "totalDistanceMeters" to if (totalDistance > 0.0) totalDistance else null,
+                            "totalCalories" to if (totalCalories > 0.0) totalCalories.toInt() else null,
+                        )
+                    }
                 }
                 result.success(payload)
+            } catch (_: TimeoutCancellationException) {
+                result.error("HEALTH_TIMEOUT", "Reading Health Connect workout timed out.", null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 result.error("HEALTH_PAYLOAD_ERROR", e.message, null)
             }
@@ -426,6 +500,10 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             result.error("INVALID_ARGS", "Missing biometrics time range.", null)
             return
         }
+        if (endMs < startMs || (endMs - startMs) > MAX_TIME_SPAN_MS) {
+            result.error("INVALID_ARGS", "Biometrics time range is invalid or exceeds 7 days.", null)
+            return
+        }
 
         val start = Instant.ofEpochMilli(startMs)
         val end = Instant.ofEpochMilli(endMs)
@@ -434,29 +512,48 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
 
         scope.launch {
             try {
-                val payload = withContext(Dispatchers.IO) {
-                    val hrSamples = readAllRecords(client, HeartRateRecord::class, window)
-                        .flatMap { record ->
-                            record.samples.map { sample ->
-                                mapOf<String, Any?>(
-                                    "timestampMs" to sample.time.toEpochMilli(),
-                                    "bpm" to sample.beatsPerMinute.toInt(),
-                                )
+                val payload = withTimeout(READ_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        val hrSamples = readAllRecords(
+                            client,
+                            HeartRateRecord::class,
+                            window,
+                            allowSecurityException = true,
+                        ).asSequence()
+                            .flatMap { record ->
+                                record.samples.asSequence().map { sample ->
+                                    mapOf<String, Any?>(
+                                        "timestampMs" to sample.time.toEpochMilli(),
+                                        "bpm" to sample.beatsPerMinute.toInt(),
+                                    )
+                                }
                             }
-                        }
+                            .take(MAX_RECORDS_PER_QUERY)
+                            .toList()
 
-                    val cadenceSamples = readAllRecords(client, StepsCadenceRecord::class, window)
-                        .flatMap { record ->
-                            record.samples.map { sample ->
-                                mapOf<String, Any?>(
-                                    "timestampMs" to sample.time.toEpochMilli(),
-                                    "rpm" to sample.rate.toInt(),
-                                )
+                        val cadenceSamples = readAllRecords(
+                            client,
+                            StepsCadenceRecord::class,
+                            window,
+                            allowSecurityException = true,
+                        ).asSequence()
+                            .flatMap { record ->
+                                record.samples.asSequence().map { sample ->
+                                    mapOf<String, Any?>(
+                                        "timestampMs" to sample.time.toEpochMilli(),
+                                        "rpm" to sample.rate.toInt(),
+                                    )
+                                }
                             }
-                        }
+                            .take(MAX_RECORDS_PER_QUERY)
+                            .toList()
 
-                    val stepIntervals = readAllRecords(client, StepsRecord::class, window)
-                        .map { record ->
+                        val stepIntervals = readAllRecords(
+                            client,
+                            StepsRecord::class,
+                            window,
+                            allowSecurityException = true,
+                        ).map { record ->
                             mapOf<String, Any?>(
                                 "startTimeMs" to record.startTime.toEpochMilli(),
                                 "endTimeMs" to record.endTime.toEpochMilli(),
@@ -464,33 +561,42 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                             )
                         }
 
-                    val aggregate = runCatching {
-                        client.aggregate(
-                            AggregateRequest(
-                                metrics = setOf(
-                                    TotalCaloriesBurnedRecord.ENERGY_TOTAL,
-                                    ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                                ),
-                                timeRangeFilter = window,
+                        val aggregate = try {
+                            client.aggregate(
+                                AggregateRequest(
+                                    metrics = setOf(
+                                        TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                                    ),
+                                    timeRangeFilter = window,
+                                )
                             )
-                        )
-                    }.getOrNull()
-                    val totalCalories = aggregate
-                        ?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
-                        ?.inKilocalories
-                        ?: aggregate
-                            ?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val totalCalories = aggregate
+                            ?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
                             ?.inKilocalories
-                        ?: 0.0
+                            ?: aggregate
+                                ?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+                                ?.inKilocalories
+                            ?: 0.0
 
-                    mapOf<String, Any?>(
-                        "heartRateSamples" to hrSamples,
-                        "cadenceSamples" to cadenceSamples,
-                        "stepIntervals" to stepIntervals,
-                        "totalCalories" to if (totalCalories > 0.0) totalCalories.toInt() else null,
-                    )
+                        mapOf<String, Any?>(
+                            "heartRateSamples" to hrSamples,
+                            "cadenceSamples" to cadenceSamples,
+                            "stepIntervals" to stepIntervals,
+                            "totalCalories" to if (totalCalories > 0.0) totalCalories.toInt() else null,
+                        )
+                    }
                 }
                 result.success(payload)
+            } catch (_: TimeoutCancellationException) {
+                result.error("HEALTH_TIMEOUT", "Reading Health Connect biometrics timed out.", null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 result.error("HEALTH_BIOMETRICS_ERROR", e.message, null)
             }

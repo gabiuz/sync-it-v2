@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -14,11 +16,13 @@ class FirebaseAuthPort implements AuthPort {
     String? iosClientId,
     String? serverClientId,
     this.isHistoryGatingActive = true,
+    Duration timeout = const Duration(seconds: 30),
   })  : _auth = firebaseAuth ?? FirebaseAuth.instance,
         _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
         _iosClientId = iosClientId ?? DefaultFirebaseOptions.ios.iosClientId,
         _serverClientId =
-            serverClientId ?? DefaultFirebaseOptions.googleServerClientId;
+            serverClientId ?? DefaultFirebaseOptions.googleServerClientId,
+        _timeout = timeout;
 
   /// Returns a [FirebaseAuthPort] when Firebase is initialized, or a safe
   /// [StubAuthPort] in isolated test environments where `Firebase.initializeApp`
@@ -34,6 +38,7 @@ class FirebaseAuthPort implements AuthPort {
   final GoogleSignIn _googleSignIn;
   final String? _iosClientId;
   final String? _serverClientId;
+  final Duration _timeout;
 
   @override
   final bool isHistoryGatingActive;
@@ -42,13 +47,27 @@ class FirebaseAuthPort implements AuthPort {
 
   Future<void> _ensureGoogleSignInInitialized() {
     if (kIsWeb) return Future<void>.value();
-    return _googleInitFuture ??= _googleSignIn.initialize(
-      clientId: defaultTargetPlatform == TargetPlatform.iOS ||
-              defaultTargetPlatform == TargetPlatform.macOS
-          ? _iosClientId
-          : null,
-      serverClientId: _serverClientId,
+    final existing = _googleInitFuture;
+    if (existing != null) return existing;
+    final future = _googleSignIn
+        .initialize(
+          clientId: defaultTargetPlatform == TargetPlatform.iOS ||
+                  defaultTargetPlatform == TargetPlatform.macOS
+              ? _iosClientId
+              : null,
+          serverClientId: _serverClientId,
+        )
+        .timeout(_timeout);
+    _googleInitFuture = future;
+    future.then(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_googleInitFuture, future)) {
+          _googleInitFuture = null;
+        }
+      },
     );
+    return future;
   }
 
   static AuthState _mapState(User? user) {
@@ -95,7 +114,8 @@ class FirebaseAuthPort implements AuthPort {
       }
 
       final credential = GoogleAuthProvider.credential(idToken: idToken);
-      final userCredential = await _auth.signInWithCredential(credential);
+      final userCredential =
+          await _auth.signInWithCredential(credential).timeout(_timeout);
       if (userCredential.user == null) {
         return const AuthSignInResult(
           outcome: AuthSignInOutcome.failed,
@@ -103,6 +123,11 @@ class FirebaseAuthPort implements AuthPort {
         );
       }
       return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
+    } on TimeoutException {
+      return const AuthSignInResult(
+        outcome: AuthSignInOutcome.failed,
+        message: 'Sign-in timed out. Please check your connection and try again.',
+      );
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
         return const AuthSignInResult(outcome: AuthSignInOutcome.cancelled);
@@ -131,10 +156,14 @@ class FirebaseAuthPort implements AuthPort {
   @override
   Future<void> signOut() async {
     if (!kIsWeb) {
-      await _ensureGoogleSignInInitialized();
-      await _googleSignIn.signOut();
+      try {
+        await _ensureGoogleSignInInitialized();
+        await _googleSignIn.signOut().timeout(_timeout);
+      } catch (e) {
+        debugPrint('Google Sign-In signOut failed: ${e.runtimeType}');
+      }
     }
-    await _auth.signOut();
+    await _auth.signOut().timeout(_timeout);
   }
 
   static String _mapGoogleSignInError(GoogleSignInException e) {

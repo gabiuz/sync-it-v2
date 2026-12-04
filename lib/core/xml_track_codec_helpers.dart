@@ -10,6 +10,8 @@ import 'models.dart';
 class XmlTrackCodecHelpers {
   const XmlTrackCodecHelpers._();
 
+  static const int maxXmlBytes = 50 * 1024 * 1024; // 50 MB
+
   /// Decodes UTF-8 [bytes], parses XML, and verifies the root element
   /// matches [expectedRootLocalName], throwing [ActivityParseException] with
   /// actionable [formatLabel] messages on failure.
@@ -17,10 +19,16 @@ class XmlTrackCodecHelpers {
     Uint8List bytes, {
     required String formatLabel,
     required String expectedRootLocalName,
+    int maxBytes = maxXmlBytes,
   }) {
     if (bytes.isEmpty) {
       throw ActivityParseException(
         'The selected $formatLabel file is empty. Choose a valid $formatLabel activity file.',
+      );
+    }
+    if (bytes.length > maxBytes) {
+      throw ActivityParseException(
+        'The selected $formatLabel file exceeds the 50 MB size limit.',
       );
     }
 

@@ -670,4 +670,60 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'blocks Pull Biometrics from Health when Activity timestamps span more than 7 days',
+    (tester) async {
+      const glitchedSpanGpx = '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="GlitchedWatch"
+  xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Epoch Glitch Run</name>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="14.600000" lon="120.984000">
+        <ele>10.0</ele>
+        <time>2020-01-01T00:00:00Z</time>
+      </trkpt>
+      <trkpt lat="14.605000" lon="120.984000">
+        <ele>15.0</ele>
+        <time>2026-11-20T06:00:00Z</time>
+      </trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+
+      final fakePort = _EnrichmentFakePort(
+        pickedFile: PickedSourceFile(
+          fileName: 'glitched.gpx',
+          bytes: _utf8(glitchedSpanGpx),
+        ),
+        availability: HealthPlatformAvailability.available,
+      );
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _pumpIsolate(tester);
+
+      final pullButton =
+          find.byKey(const Key('overview-pull-health-biometrics-button'));
+      await tester.scrollUntilVisible(
+        pullButton,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(pullButton);
+      await tester.pumpAndSettle();
+
+      expect(fakePort.lastBiometricsStart, isNull);
+      expect(fakePort.lastBiometricsEnd, isNull);
+      expect(
+        find.textContaining('span more than 7 days'),
+        findsOneWidget,
+      );
+    },
+  );
 }

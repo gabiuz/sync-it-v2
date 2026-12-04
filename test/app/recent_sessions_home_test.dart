@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -26,6 +27,11 @@ class _RecentSessionsFakePort
       <String, Map<String, Uint8List>>{};
   final List<String> deletedSessionIds = <String>[];
   bool clearedAllFiles = false;
+  bool throwOnReadIndex = false;
+  int writeIndexFailuresRemaining = 0;
+  int writeIndexCalls = 0;
+  Completer<void>? nextWriteIndexCompleter;
+  Completer<void>? writeIndexStarted;
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => nextPickedFile;
@@ -63,10 +69,32 @@ class _RecentSessionsFakePort
   Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
 
   @override
-  Future<String?> readRecentSessionsIndex() async => recentSessionsIndexJson;
+  Future<String?> readRecentSessionsIndex({String? accountId}) async {
+    if (throwOnReadIndex) {
+      throw StateError('Transient disk read failure');
+    }
+    return recentSessionsIndexJson;
+  }
 
   @override
-  Future<void> writeRecentSessionsIndex(String json) async {
+  Future<void> writeRecentSessionsIndex(
+    String json, {
+    String? accountId,
+  }) async {
+    writeIndexCalls++;
+    final started = writeIndexStarted;
+    if (started != null && !started.isCompleted) {
+      started.complete();
+    }
+    final completer = nextWriteIndexCompleter;
+    if (completer != null) {
+      nextWriteIndexCompleter = null;
+      await completer.future;
+    }
+    if (writeIndexFailuresRemaining > 0) {
+      writeIndexFailuresRemaining--;
+      throw StateError('Transient disk write failure');
+    }
     recentSessionsIndexJson = json;
   }
 
@@ -75,6 +103,7 @@ class _RecentSessionsFakePort
     required String sessionId,
     required String storedFileName,
     required Uint8List bytes,
+    String? accountId,
   }) async {
     cachedSessionFiles.putIfAbsent(sessionId, () => <String, Uint8List>{})[
         storedFileName] = bytes;
@@ -84,18 +113,22 @@ class _RecentSessionsFakePort
   Future<Uint8List?> readRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
+    String? accountId,
   }) async {
     return cachedSessionFiles[sessionId]?[storedFileName];
   }
 
   @override
-  Future<void> deleteRecentSessionFiles(String sessionId) async {
+  Future<void> deleteRecentSessionFiles(
+    String sessionId, {
+    String? accountId,
+  }) async {
     deletedSessionIds.add(sessionId);
     cachedSessionFiles.remove(sessionId);
   }
 
   @override
-  Future<void> clearAllRecentSessionFiles() async {
+  Future<void> clearAllRecentSessionFiles({String? accountId}) async {
     clearedAllFiles = true;
     recentSessionsIndexJson = null;
     cachedSessionFiles.clear();
@@ -561,6 +594,221 @@ void main() {
       expect(port.cachedSessionFiles, isEmpty);
       expect(find.textContaining('No recent activities yet'), findsOneWidget);
       expect(find.byKey(const Key('clear-history-button')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Failed or corrupt index.json load does not overwrite persisted index on subsequent import',
+    (tester) async {
+      // 1. Transient read failure preserves existing index on disk.
+      const existingIndex = '{"version":1,"sessions":[]}';
+      final readFailPort = _RecentSessionsFakePort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'morning_tempo.gpx',
+          bytes: _utf8(_runGpx),
+        ),
+      )
+        ..recentSessionsIndexJson = existingIndex
+        ..throwOnReadIndex = true;
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: readFailPort));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _settleAsync(tester);
+
+      expect(find.text('Overview'), findsOneWidget);
+      expect(readFailPort.writeIndexCalls, 0);
+      expect(readFailPort.recentSessionsIndexJson, existingIndex);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      // 2. Corrupt index.json also refuses to silently overwrite disk.
+      final corruptPort = _RecentSessionsFakePort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'morning_tempo.gpx',
+          bytes: _utf8(_runGpx),
+        ),
+      )..recentSessionsIndexJson = '{corrupt-json';
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: corruptPort));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _settleAsync(tester);
+
+      expect(find.text('Overview'), findsOneWidget);
+      expect(corruptPort.writeIndexCalls, 0);
+      expect(corruptPort.recentSessionsIndexJson, '{corrupt-json');
+    },
+  );
+
+  testWidgets(
+    'Transient writeRecentSessionsIndex failure does not poison _persistQueue for subsequent edits',
+    (tester) async {
+      final port = _RecentSessionsFakePort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'morning_tempo.gpx',
+          bytes: _utf8(_runGpx),
+        ),
+      )..writeIndexFailuresRemaining = 1;
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tester.pumpAndSettle();
+
+      // Initial import write fails transiently.
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _settleAsync(tester);
+      expect(port.writeIndexCalls, 1);
+      expect(port.recentSessionsIndexJson, isNull);
+
+      // Subsequent edit must recover and persist cleanly after debounce.
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('edit-title-field')),
+        'Recovered After Disk Error',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+
+      expect(port.writeIndexCalls, greaterThanOrEqualTo(2));
+      expect(port.recentSessionsIndexJson, isNotNull);
+      expect(
+        CoreEngine.decodeRecentSessions(port.recentSessionsIndexJson!)
+            .single
+            .title,
+        'Recovered After Disk Error',
+      );
+    },
+  );
+
+  testWidgets(
+    'Clear History serializes behind in-flight _persistQueue writes so deleted history is not resurrected',
+    (tester) async {
+      final port = _RecentSessionsFakePort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'morning_tempo.gpx',
+          bytes: _utf8(_runGpx),
+        ),
+      );
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _settleAsync(tester);
+
+      // Queue an edit whose disk write stays in flight while user navigates back and clears history.
+      final writeStarted = Completer<void>();
+      final writeGate = Completer<void>();
+      port
+        ..writeIndexStarted = writeStarted
+        ..nextWriteIndexCompleter = writeGate;
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('edit-title-field')),
+        'In-Flight Edit',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(writeStarted.isCompleted, isTrue);
+
+      await tester.tap(find.byTooltip('Back to Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('clear-history-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-clear-history-button')));
+      await tester.pump();
+
+      // Release the in-flight edit write -> Clear History must run AFTER it.
+      writeGate.complete();
+      await tester.pumpAndSettle();
+
+      expect(port.clearedAllFiles, isTrue);
+      expect(port.recentSessionsIndexJson, isNull);
+      expect(port.cachedSessionFiles, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Rapid text edits debounce into a single disk write and flush on close',
+    (tester) async {
+      final port = _RecentSessionsFakePort(
+        nextPickedFile: PickedSourceFile(
+          fileName: 'morning_tempo.gpx',
+          bytes: _utf8(_runGpx),
+        ),
+      );
+
+      await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+      await tester.pumpAndSettle();
+
+      await tapSpeedDialAction(tester, const Key('import-source-button'));
+      await _settleAsync(tester);
+      final writesAfterImport = port.writeIndexCalls;
+
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+
+      // Rapid keystrokes within the 300 ms debounce window must coalesce.
+      final titleField = find.byKey(const Key('edit-title-field'));
+      await tester.enterText(titleField, 'T');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.enterText(titleField, 'Te');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.enterText(titleField, 'Tempo Debounced');
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(port.writeIndexCalls, writesAfterImport);
+
+      // After debounce window elapses, exactly one write persists the latest value.
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(port.writeIndexCalls, writesAfterImport + 1);
+      expect(
+        CoreEngine.decodeRecentSessions(port.recentSessionsIndexJson!)
+            .single
+            .title,
+        'Tempo Debounced',
+      );
+
+      // Typing again and immediately tapping Back within the 300 ms window must
+      // flush the edit before clearing _activeSessionId without throwing.
+      await tester.enterText(titleField, 'Flushed On Close');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(port.writeIndexCalls, writesAfterImport + 1);
+
+      await tester.tap(find.byTooltip('Back to Start'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(port.writeIndexCalls, writesAfterImport + 2);
+      expect(find.text('Flushed On Close'), findsOneWidget);
+      expect(
+        CoreEngine.decodeRecentSessions(port.recentSessionsIndexJson!)
+            .single
+            .title,
+        'Flushed On Close',
+      );
+
+      // Re-open, type, and unmount the entire app tree within 300 ms:
+      // dispose() must cancel the timer without calling setState during lock.
+      await tester.tap(find.text('Flushed On Close'));
+      await _settleAsync(tester);
+      await tester.tap(find.text('Edit & Channels'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('edit-title-field')),
+        'Unmounted Pending',
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     },
   );
 }

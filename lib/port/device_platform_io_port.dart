@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -12,9 +14,20 @@ import 'platform_io_port.dart';
 
 /// Production [PlatformIoPort] backed by file_picker, path_provider, and share_plus.
 class DevicePlatformIoPort implements PlatformIoPort {
-  const DevicePlatformIoPort({this.supportDirectoryProvider});
+  const DevicePlatformIoPort({
+    this.supportDirectoryProvider,
+    this.healthChannelTimeout = const Duration(seconds: 30),
+    this.healthAvailabilityTimeout = const Duration(seconds: 10),
+    this.incomingInitialTimeout = const Duration(seconds: 15),
+  });
+
+  static const int maxSourceFileBytes = 50 * 1024 * 1024; // 50 MB
+  static const int maxMultiPickFiles = 20;
 
   final Future<Directory> Function()? supportDirectoryProvider;
+  final Duration healthChannelTimeout;
+  final Duration healthAvailabilityTimeout;
+  final Duration incomingInitialTimeout;
 
   static const MethodChannel _incomingMethodChannel = MethodChannel(
     'com.gabiuz.gpx_lab/incoming_files',
@@ -42,6 +55,40 @@ class DevicePlatformIoPort implements PlatformIoPort {
   static bool get _useUnfilteredPicker =>
       defaultTargetPlatform == TargetPlatform.android;
 
+  static void _validatePickedFileExtension(String fileName) {
+    final lower = fileName.toLowerCase();
+    final dotIndex = lower.lastIndexOf('.');
+    if (dotIndex != -1 && dotIndex < lower.length - 1) {
+      final ext = lower.substring(dotIndex + 1);
+      if (!_supportedSourceExtensions.contains(ext)) {
+        throw ActivityParseException(
+          'Unsupported file type "$fileName". '
+          'GPX Lab only supports .gpx, .tcx, .fit, and .kml files.',
+        );
+      }
+    }
+  }
+
+  static Future<Uint8List> _readBoundedBytes(PlatformFile file) async {
+    _validatePickedFileExtension(file.name);
+    final declaredLength = await file.length();
+    if (declaredLength != null && declaredLength > maxSourceFileBytes) {
+      throw ActivityParseException(
+        'File "${file.name}" exceeds the 50 MB size limit.',
+      );
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in file.readAsByteStream()) {
+      if (builder.length + chunk.length > maxSourceFileBytes) {
+        throw ActivityParseException(
+          'File "${file.name}" exceeds the 50 MB size limit.',
+        );
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
   @override
   Future<PickedSourceFile?> pickSourceFile() async {
     final file = _useUnfilteredPicker
@@ -51,7 +98,7 @@ class DevicePlatformIoPort implements PlatformIoPort {
             allowedExtensions: _supportedSourceExtensions,
           );
     if (file == null) return null;
-    final bytes = await file.readAsBytes();
+    final bytes = await _readBoundedBytes(file);
     return PickedSourceFile(
       fileName: file.name,
       bytes: bytes,
@@ -67,9 +114,14 @@ class DevicePlatformIoPort implements PlatformIoPort {
             allowedExtensions: _supportedSourceExtensions,
           );
     if (files.isEmpty) return const [];
+    if (files.length > maxMultiPickFiles) {
+      throw const ActivityParseException(
+        'Too many files selected. Select up to 20 Source Files at once.',
+      );
+    }
     final picked = <PickedSourceFile>[];
     for (final file in files) {
-      final bytes = await file.readAsBytes();
+      final bytes = await _readBoundedBytes(file);
       picked.add(
         PickedSourceFile(
           fileName: file.name,
@@ -114,12 +166,18 @@ class DevicePlatformIoPort implements PlatformIoPort {
 
   @override
   Future<bool> isMapTilesAvailable() async {
+    Socket? socket;
     try {
-      final result = await InternetAddress.lookup('tile.openstreetmap.org')
-          .timeout(const Duration(seconds: 2));
-      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+      socket = await Socket.connect(
+        'tile.openstreetmap.org',
+        443,
+        timeout: const Duration(seconds: 2),
+      );
+      return true;
     } catch (_) {
       return false;
+    } finally {
+      socket?.destroy();
     }
   }
 
@@ -136,14 +194,17 @@ class DevicePlatformIoPort implements PlatformIoPort {
   @override
   Future<IncomingSourceBatch?> consumeInitialIncomingSources() async {
     try {
-      final raw = await _incomingMethodChannel.invokeMethod<dynamic>(
-        'getInitialIncomingSources',
-      );
+      final raw = await _incomingMethodChannel
+          .invokeMethod<dynamic>('getInitialIncomingSources')
+          .timeout(incomingInitialTimeout);
       final batch = _decodeIncomingBatch(raw);
       return batch.isEmpty ? null : batch;
     } on MissingPluginException {
       return null;
     } on PlatformException {
+      return null;
+    } on TimeoutException {
+      debugPrint('Timed out waiting for initial incoming source files.');
       return null;
     }
   }
@@ -192,10 +253,17 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return provider != null ? provider() : getApplicationSupportDirectory();
   }
 
-  Future<Directory> _recentSessionsRootDir() async {
+  Future<Directory> _recentSessionsRootDir({String? accountId}) async {
     final supportDir = await _supportDirectory();
+    final basePath =
+        '${supportDir.path}${Platform.pathSeparator}recent_sessions';
+    final trimmedAccountId = accountId?.trim();
+    if (trimmedAccountId == null || trimmedAccountId.isEmpty) {
+      return Directory(basePath);
+    }
     return Directory(
-      '${supportDir.path}${Platform.pathSeparator}recent_sessions',
+      '$basePath${Platform.pathSeparator}accounts'
+      '${Platform.pathSeparator}${_safePathSegment(trimmedAccountId)}',
     );
   }
 
@@ -235,20 +303,19 @@ class DevicePlatformIoPort implements PlatformIoPort {
   }
 
   @override
-  Future<String?> readRecentSessionsIndex() async {
-    try {
-      final root = await _recentSessionsRootDir();
-      return await _readJsonFileOrNull(
-        File('${root.path}${Platform.pathSeparator}index.json'),
-      );
-    } catch (_) {
-      return null;
-    }
+  Future<String?> readRecentSessionsIndex({String? accountId}) async {
+    final root = await _recentSessionsRootDir(accountId: accountId);
+    final file = File('${root.path}${Platform.pathSeparator}index.json');
+    if (!await file.exists()) return null;
+    return file.readAsString();
   }
 
   @override
-  Future<void> writeRecentSessionsIndex(String json) async {
-    final root = await _recentSessionsRootDir();
+  Future<void> writeRecentSessionsIndex(
+    String json, {
+    String? accountId,
+  }) async {
+    final root = await _recentSessionsRootDir(accountId: accountId);
     await _writeAtomicJson(root, 'index.json', json);
   }
 
@@ -275,8 +342,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
     required String sessionId,
     required String storedFileName,
     required Uint8List bytes,
+    String? accountId,
   }) async {
-    final root = await _recentSessionsRootDir();
+    final root = await _recentSessionsRootDir(accountId: accountId);
     final sessionDir = Directory(
       '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
     );
@@ -293,9 +361,10 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<Uint8List?> readRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
+    String? accountId,
   }) async {
     try {
-      final root = await _recentSessionsRootDir();
+      final root = await _recentSessionsRootDir(accountId: accountId);
       final target = File(
         '${root.path}${Platform.pathSeparator}'
         '${_safePathSegment(sessionId)}${Platform.pathSeparator}'
@@ -309,9 +378,12 @@ class DevicePlatformIoPort implements PlatformIoPort {
   }
 
   @override
-  Future<void> deleteRecentSessionFiles(String sessionId) async {
+  Future<void> deleteRecentSessionFiles(
+    String sessionId, {
+    String? accountId,
+  }) async {
     try {
-      final root = await _recentSessionsRootDir();
+      final root = await _recentSessionsRootDir(accountId: accountId);
       final sessionDir = Directory(
         '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
       );
@@ -324,11 +396,22 @@ class DevicePlatformIoPort implements PlatformIoPort {
   }
 
   @override
-  Future<void> clearAllRecentSessionFiles() async {
+  Future<void> clearAllRecentSessionFiles({String? accountId}) async {
     try {
-      final root = await _recentSessionsRootDir();
-      if (await root.exists()) {
+      final root = await _recentSessionsRootDir(accountId: accountId);
+      if (!await root.exists()) return;
+      final trimmedAccountId = accountId?.trim();
+      if (trimmedAccountId != null && trimmedAccountId.isNotEmpty) {
         await root.delete(recursive: true);
+        return;
+      }
+      // Preserve per-account subdirectories when clearing the ungated root.
+      await for (final entity in root.list()) {
+        final name = entity.uri.pathSegments
+            .where((segment) => segment.isNotEmpty)
+            .lastOrNull;
+        if (name == 'accounts') continue;
+        await entity.delete(recursive: true);
       }
     } catch (_) {
       // Ignore cleanup errors.
@@ -338,9 +421,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
   @override
   Future<HealthPlatformAvailability> checkHealthAvailability() async {
     try {
-      final raw = await _healthMethodChannel.invokeMethod<String>(
-        'checkAvailability',
-      );
+      final raw = await _healthMethodChannel
+          .invokeMethod<String>('checkAvailability')
+          .timeout(healthAvailabilityTimeout);
       switch (raw) {
         case 'available':
           return HealthPlatformAvailability.available;
@@ -352,6 +435,8 @@ class DevicePlatformIoPort implements PlatformIoPort {
     } on MissingPluginException {
       return HealthPlatformAvailability.unavailable;
     } on PlatformException {
+      return HealthPlatformAvailability.unavailable;
+    } on TimeoutException {
       return HealthPlatformAvailability.unavailable;
     }
   }
@@ -386,10 +471,12 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<List<HealthWorkoutSummary>> listRecentHealthWorkouts({
     Duration lookback = const Duration(days: 30),
   }) async {
-    final rawList = await _healthMethodChannel.invokeMethod<List<dynamic>>(
-      'listRecentWorkouts',
-      <String, Object?>{'lookbackDays': lookback.inDays},
-    );
+    final rawList = await _healthMethodChannel
+        .invokeMethod<List<dynamic>>(
+          'listRecentWorkouts',
+          <String, Object?>{'lookbackDays': lookback.inDays},
+        )
+        .timeout(healthChannelTimeout);
     if (rawList == null) return const [];
 
     final workouts = <HealthWorkoutSummary>[];
@@ -442,14 +529,16 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<HealthWorkoutPayload> readHealthWorkoutPayload(
     HealthWorkoutSummary workout,
   ) async {
-    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
-      'readWorkoutPayload',
-      <String, Object?>{
-        'id': workout.id,
-        'startTimeMs': workout.startTime.toUtc().millisecondsSinceEpoch,
-        'endTimeMs': workout.endTime.toUtc().millisecondsSinceEpoch,
-      },
-    );
+    final raw = await _healthMethodChannel
+        .invokeMethod<Map<dynamic, dynamic>>(
+          'readWorkoutPayload',
+          <String, Object?>{
+            'id': workout.id,
+            'startTimeMs': workout.startTime.toUtc().millisecondsSinceEpoch,
+            'endTimeMs': workout.endTime.toUtc().millisecondsSinceEpoch,
+          },
+        )
+        .timeout(healthChannelTimeout * 3);
     if (raw == null) {
       return HealthWorkoutPayload(summary: workout);
     }
@@ -522,13 +611,15 @@ class DevicePlatformIoPort implements PlatformIoPort {
   }) async {
     final queryStart = startTime.toUtc().subtract(edgeTolerance);
     final queryEnd = endTime.toUtc().add(edgeTolerance);
-    final raw = await _healthMethodChannel.invokeMethod<Map<dynamic, dynamic>>(
-      'readBiometrics',
-      <String, Object?>{
-        'startTimeMs': queryStart.millisecondsSinceEpoch,
-        'endTimeMs': queryEnd.millisecondsSinceEpoch,
-      },
-    );
+    final raw = await _healthMethodChannel
+        .invokeMethod<Map<dynamic, dynamic>>(
+          'readBiometrics',
+          <String, Object?>{
+            'startTimeMs': queryStart.millisecondsSinceEpoch,
+            'endTimeMs': queryEnd.millisecondsSinceEpoch,
+          },
+        )
+        .timeout(healthChannelTimeout);
     if (raw == null) {
       return HealthBiometricsPayload(
         startTime: startTime.toUtc(),

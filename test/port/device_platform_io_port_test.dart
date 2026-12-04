@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
@@ -15,12 +17,19 @@ base class _FakePlatformFile extends PlatformFile {
   _FakePlatformFile({
     required this.name,
     required this.bytes,
+    this.declaredLengthOverride,
+    this.reportNullLength = false,
+    this.streamChunks,
   }) : uri = Uri.file('/tmp/$name');
 
   @override
   final String name;
 
   final Uint8List bytes;
+  final int? declaredLengthOverride;
+  final bool reportNullLength;
+  final List<Uint8List>? streamChunks;
+  int streamReadCalls = 0;
 
   @override
   final Uri uri;
@@ -29,16 +38,25 @@ base class _FakePlatformFile extends PlatformFile {
   Never get xFile => throw UnimplementedError();
 
   @override
-  int? lengthSync() => bytes.length;
+  int? lengthSync() =>
+      reportNullLength ? null : (declaredLengthOverride ?? bytes.length);
 
   @override
-  Future<int?> length() async => bytes.length;
+  Future<int?> length() async =>
+      reportNullLength ? null : (declaredLengthOverride ?? bytes.length);
 
   @override
   Future<Uint8List> readAsBytes() async => bytes;
 
   @override
-  Stream<Uint8List> readAsByteStream() => Stream.value(bytes);
+  Stream<Uint8List> readAsByteStream() {
+    streamReadCalls++;
+    final chunks = streamChunks;
+    if (chunks != null) {
+      return Stream<Uint8List>.fromIterable(chunks);
+    }
+    return Stream.value(bytes);
+  }
 }
 
 class _RecordingFilePickerPlatform extends FilePickerPlatform {
@@ -212,6 +230,261 @@ void main() {
         expect(await port.pickMultipleSourceFiles(), isEmpty);
       },
     );
+
+    test(
+      'pickSourceFile rejects unsupported extension before reading stream bytes on Android',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final videoFile = _FakePlatformFile(
+          name: 'clip.mp4',
+          bytes: Uint8List.fromList([0, 1, 2, 3]),
+        );
+        recordingPlatform.singleResult = videoFile;
+
+        const port = DevicePlatformIoPort();
+        await expectLater(
+          port.pickSourceFile(),
+          throwsA(
+            isA<ActivityParseException>().having(
+              (e) => e.message,
+              'message',
+              contains('Unsupported file type "clip.mp4"'),
+            ),
+          ),
+        );
+        expect(videoFile.streamReadCalls, 0);
+      },
+    );
+
+    test(
+      'pickSourceFile rejects file exceeding 50 MB declared size before reading stream',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final oversized = _FakePlatformFile(
+          name: 'huge.gpx',
+          bytes: Uint8List(0),
+          declaredLengthOverride: DevicePlatformIoPort.maxSourceFileBytes + 1,
+        );
+        recordingPlatform.singleResult = oversized;
+
+        const port = DevicePlatformIoPort();
+        await expectLater(
+          port.pickSourceFile(),
+          throwsA(
+            isA<ActivityParseException>().having(
+              (e) => e.message,
+              'message',
+              contains('exceeds the 50 MB size limit'),
+            ),
+          ),
+        );
+        expect(oversized.streamReadCalls, 0);
+      },
+    );
+
+    test(
+      'pickSourceFile aborts unknown-length stream that exceeds 50 MB',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final chunk10Mb = Uint8List(10 * 1024 * 1024);
+        final streamingOversized = _FakePlatformFile(
+          name: 'streamed_huge.gpx',
+          bytes: Uint8List(0),
+          reportNullLength: true,
+          streamChunks: List<Uint8List>.filled(6, chunk10Mb),
+        );
+        recordingPlatform.singleResult = streamingOversized;
+
+        const port = DevicePlatformIoPort();
+        await expectLater(
+          port.pickSourceFile(),
+          throwsA(
+            isA<ActivityParseException>().having(
+              (e) => e.message,
+              'message',
+              contains('exceeds the 50 MB size limit'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'pickMultipleSourceFiles rejects batches exceeding maxMultiPickFiles',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        recordingPlatform.multiResult = List.generate(
+          DevicePlatformIoPort.maxMultiPickFiles + 1,
+          (i) => _FakePlatformFile(
+            name: 'part_$i.gpx',
+            bytes: Uint8List.fromList(utf8.encode('<gpx/>')),
+          ),
+        );
+
+        const port = DevicePlatformIoPort();
+        await expectLater(
+          port.pickMultipleSourceFiles(),
+          throwsA(
+            isA<ActivityParseException>().having(
+              (e) => e.message,
+              'message',
+              contains('Too many files selected'),
+            ),
+          ),
+        );
+      },
+    );
+  });
+
+  group('DevicePlatformIoPort Health channel timeouts', () {
+    const healthChannel = MethodChannel('com.gabiuz.gpx_lab/health');
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(healthChannel, (_) {
+        // Simulate a stalled native bridge that never replies.
+        return Completer<Object?>().future;
+      });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(healthChannel, null);
+    });
+
+    test('checkHealthAvailability returns unavailable on timeout', () async {
+      const port = DevicePlatformIoPort(
+        healthAvailabilityTimeout: Duration(milliseconds: 25),
+      );
+      expect(
+        await port.checkHealthAvailability(),
+        HealthPlatformAvailability.unavailable,
+      );
+    });
+
+    test('readHealthBiometrics throws TimeoutException on stalled channel', () async {
+      const port = DevicePlatformIoPort(
+        healthChannelTimeout: Duration(milliseconds: 25),
+      );
+      await expectLater(
+        port.readHealthBiometrics(
+          startTime: DateTime.utc(2026, 11, 20, 6, 0),
+          endTime: DateTime.utc(2026, 11, 20, 6, 30),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+    });
+  });
+
+  group('DevicePlatformIoPort MethodChannel payload decoding', () {
+    const incomingChannel = MethodChannel('com.gabiuz.gpx_lab/incoming_files');
+    const healthChannel = MethodChannel('com.gabiuz.gpx_lab/health');
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+    });
+
+    tearDown(() {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(incomingChannel, null);
+      messenger.setMockMethodCallHandler(healthChannel, null);
+    });
+
+    test('consumeInitialIncomingSources decodes valid files/errors and ignores malformed items', () async {
+      final bytes = Uint8List.fromList(utf8.encode('<gpx/>'));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(incomingChannel, (call) async {
+        expect(call.method, 'getInitialIncomingSources');
+        return <String, Object?>{
+          'files': [
+            <String, Object?>{'fileName': 'run.gpx', 'bytes': bytes},
+            'not-a-map',
+            <String, Object?>{'fileName': 123, 'bytes': bytes},
+          ],
+          'errors': ['Bad file', '', 42],
+        };
+      });
+
+      const port = DevicePlatformIoPort();
+      final batch = await port.consumeInitialIncomingSources();
+      expect(batch, isNotNull);
+      expect(batch!.files, hasLength(1));
+      expect(batch.files.single.fileName, 'run.gpx');
+      expect(batch.files.single.bytes, bytes);
+      expect(batch.errors, ['Bad file']);
+    });
+
+    test('listRecentHealthWorkouts and readHealthBiometrics decode channel payloads and propagate errors', () async {
+      final t1 = DateTime.utc(2026, 11, 20, 6, 0).millisecondsSinceEpoch;
+      final t2 = DateTime.utc(2026, 11, 20, 6, 30).millisecondsSinceEpoch;
+      var failBiometrics = false;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(healthChannel, (call) async {
+        if (call.method == 'listRecentWorkouts') {
+          return <Object?>[
+            <String, Object?>{
+              'id': 'w1',
+              'title': 'Morning Run',
+              'sportType': '56',
+              'startTimeMs': t1,
+              'endTimeMs': t2,
+              'distanceMeters': 5000.0,
+              'calories': 320,
+              'sourceAppName': 'Huawei Health',
+              'availableChannels': ['gps', 'heartRate', 'unknown'],
+            },
+            'malformed',
+          ];
+        }
+        if (call.method == 'readBiometrics') {
+          if (failBiometrics) {
+            throw PlatformException(code: 'HEALTH_READ_ERROR', message: 'boom');
+          }
+          return <String, Object?>{
+            'heartRateSamples': [
+              <String, Object?>{'timestampMs': t1, 'bpm': 152},
+              'bad',
+            ],
+            'cadenceSamples': [
+              <String, Object?>{'timestampMs': t1, 'rpm': 88},
+            ],
+            'stepIntervals': [
+              <String, Object?>{'startTimeMs': t1, 'endTimeMs': t2, 'steps': 5000},
+            ],
+            'totalCalories': 320,
+          };
+        }
+        return null;
+      });
+
+      const port = DevicePlatformIoPort();
+      final workouts = await port.listRecentHealthWorkouts();
+      expect(workouts, hasLength(1));
+      expect(workouts.single.id, 'w1');
+      expect(workouts.single.sportType, SportType.running);
+      expect(workouts.single.availableChannels, {Channel.gps, Channel.heartRate});
+
+      final bio = await port.readHealthBiometrics(
+        startTime: DateTime.fromMillisecondsSinceEpoch(t1, isUtc: true),
+        endTime: DateTime.fromMillisecondsSinceEpoch(t2, isUtc: true),
+      );
+      expect(bio.heartRateSamples.single.bpm, 152);
+      expect(bio.cadenceSamples.single.rpm, 88);
+      expect(bio.stepIntervals.single.steps, 5000);
+      expect(bio.totalCalories, 320);
+
+      failBiometrics = true;
+      await expectLater(
+        port.readHealthBiometrics(
+          startTime: DateTime.fromMillisecondsSinceEpoch(t1, isUtc: true),
+          endTime: DateTime.fromMillisecondsSinceEpoch(t2, isUtc: true),
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+    });
   });
 
   group('Single-file picker extension validation', () {
@@ -411,6 +684,174 @@ void main() {
               .existsSync(),
           isFalse,
         );
+      },
+    );
+  });
+
+  group('DevicePlatformIoPort account-scoped Recent Sessions isolation', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('gpx_lab_sessions_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'isolates index.json and cached source files per accountId without leaking across accounts',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        final bytesA = Uint8List.fromList(utf8.encode('<gpx>A</gpx>'));
+        final bytesB = Uint8List.fromList(utf8.encode('<gpx>B</gpx>'));
+
+        await port.writeRecentSessionsIndex(
+          '{"sessions":["a"]}',
+          accountId: 'user-a',
+        );
+        await port.writeRecentSessionSourceFile(
+          sessionId: 'sess-1',
+          storedFileName: '0_a.gpx',
+          bytes: bytesA,
+          accountId: 'user-a',
+        );
+
+        await port.writeRecentSessionsIndex(
+          '{"sessions":["b"]}',
+          accountId: 'user-b',
+        );
+        await port.writeRecentSessionSourceFile(
+          sessionId: 'sess-1',
+          storedFileName: '0_b.gpx',
+          bytes: bytesB,
+          accountId: 'user-b',
+        );
+
+        expect(
+          await port.readRecentSessionsIndex(accountId: 'user-a'),
+          '{"sessions":["a"]}',
+        );
+        expect(
+          await port.readRecentSessionsIndex(accountId: 'user-b'),
+          '{"sessions":["b"]}',
+        );
+        expect(await port.readRecentSessionsIndex(accountId: 'user-c'), isNull);
+        expect(await port.readRecentSessionsIndex(), isNull);
+
+        expect(
+          await port.readRecentSessionSourceFile(
+            sessionId: 'sess-1',
+            storedFileName: '0_a.gpx',
+            accountId: 'user-a',
+          ),
+          bytesA,
+        );
+        expect(
+          await port.readRecentSessionSourceFile(
+            sessionId: 'sess-1',
+            storedFileName: '0_a.gpx',
+            accountId: 'user-b',
+          ),
+          isNull,
+        );
+
+        // Clearing user-a must not delete user-b's index or files.
+        await port.clearAllRecentSessionFiles(accountId: 'user-a');
+        expect(await port.readRecentSessionsIndex(accountId: 'user-a'), isNull);
+        expect(
+          await port.readRecentSessionSourceFile(
+            sessionId: 'sess-1',
+            storedFileName: '0_a.gpx',
+            accountId: 'user-a',
+          ),
+          isNull,
+        );
+        expect(
+          await port.readRecentSessionsIndex(accountId: 'user-b'),
+          '{"sessions":["b"]}',
+        );
+        expect(
+          await port.readRecentSessionSourceFile(
+            sessionId: 'sess-1',
+            storedFileName: '0_b.gpx',
+            accountId: 'user-b',
+          ),
+          bytesB,
+        );
+      },
+    );
+
+    test(
+      'clearAllRecentSessionFiles(accountId: null) clears ungated files while preserving per-account directories',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        await port.writeRecentSessionsIndex('{"sessions":["ungated"]}');
+        await port.writeRecentSessionsIndex(
+          '{"sessions":["acct"]}',
+          accountId: 'user-1',
+        );
+
+        await port.clearAllRecentSessionFiles();
+
+        expect(await port.readRecentSessionsIndex(), isNull);
+        expect(
+          await port.readRecentSessionsIndex(accountId: 'user-1'),
+          '{"sessions":["acct"]}',
+        );
+      },
+    );
+
+    test(
+      'readRecentSessionsIndex propagates real filesystem read errors instead of returning null',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        // Write invalid UTF-8 bytes to index.json so File.exists() is true and
+        // File.readAsString() throws a real FileSystemException.
+        final indexFile = File(
+          '${tempDir.path}${Platform.pathSeparator}recent_sessions'
+          '${Platform.pathSeparator}index.json',
+        );
+        await indexFile.parent.create(recursive: true);
+        await indexFile.writeAsBytes(const [0xFF, 0xFE, 0xFD]);
+
+        await expectLater(
+          port.readRecentSessionsIndex(),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
+    test(
+      'consumeInitialIncomingSources returns null when native handoff times out',
+      () async {
+        const channel = MethodChannel('com.gabiuz.gpx_lab/incoming_files');
+        final stalled = Completer<dynamic>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getInitialIncomingSources') {
+            return stalled.future;
+          }
+          return null;
+        });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        const port = DevicePlatformIoPort(
+          incomingInitialTimeout: Duration(milliseconds: 30),
+        );
+        final batch = await port.consumeInitialIncomingSources();
+        expect(batch, isNull);
       },
     );
   });

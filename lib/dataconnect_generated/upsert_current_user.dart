@@ -1,14 +1,9 @@
 part of 'default.dart';
 
 class UpsertCurrentUserVariablesBuilder {
-  Optional<String> _email = Optional.optional(nativeFromJson, nativeToJson);
   Optional<String> _displayName = Optional.optional(nativeFromJson, nativeToJson);
 
   final FirebaseDataConnect _dataConnect;
-  UpsertCurrentUserVariablesBuilder email(String? t) {
-   _email.value = t;
-   return this;
-  }
   UpsertCurrentUserVariablesBuilder displayName(String? t) {
    _displayName.value = t;
    return this;
@@ -22,7 +17,7 @@ class UpsertCurrentUserVariablesBuilder {
   }
 
   MutationRef<UpsertCurrentUserData, UpsertCurrentUserVariables> ref() {
-    UpsertCurrentUserVariables vars= UpsertCurrentUserVariables(email: _email,displayName: _displayName,);
+    UpsertCurrentUserVariables vars= UpsertCurrentUserVariables(displayName: _displayName,);
     return _dataConnect.mutation("UpsertCurrentUser", dataDeserializer, varsSerializer, vars);
   }
 }
@@ -97,14 +92,9 @@ class UpsertCurrentUserData {
 
 @immutable
 class UpsertCurrentUserVariables {
-  late final Optional<String>email;
   late final Optional<String>displayName;
   @Deprecated('fromJson is deprecated for Variable classes as they are no longer required for deserialization.')
   UpsertCurrentUserVariables.fromJson(Map<String, dynamic> json) {
-  
-  
-    email = Optional.optional(nativeFromJson, nativeToJson);
-    email.value = json['email'] == null ? null : nativeFromJson<String>(json['email']);
   
   
     displayName = Optional.optional(nativeFromJson, nativeToJson);
@@ -121,19 +111,15 @@ class UpsertCurrentUserVariables {
     }
 
     final UpsertCurrentUserVariables otherTyped = other as UpsertCurrentUserVariables;
-    return email == otherTyped.email && 
-    displayName == otherTyped.displayName;
+    return displayName == otherTyped.displayName;
     
   }
   @override
-  int get hashCode => Object.hashAll([email.hashCode, displayName.hashCode]);
+  int get hashCode => displayName.hashCode;
   
 
   Map<String, dynamic> toJson() {
     Map<String, dynamic> json = {};
-    if(email.state == OptionalState.set) {
-      json['email'] = email.toJson();
-    }
     if(displayName.state == OptionalState.set) {
       json['displayName'] = displayName.toJson();
     }
@@ -141,7 +127,6 @@ class UpsertCurrentUserVariables {
   }
 
   UpsertCurrentUserVariables({
-    required this.email,
     required this.displayName,
   });
 }

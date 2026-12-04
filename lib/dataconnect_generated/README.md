@@ -77,10 +77,6 @@ The builder pattern allows Data Connect to distinguish between fields that haven
 class UpsertCurrentUserVariablesBuilder {
   ...
  
-  UpsertCurrentUserVariablesBuilder email(String? t) {
-   _email.value = t;
-   return this;
-  }
   UpsertCurrentUserVariablesBuilder displayName(String? t) {
    _displayName.value = t;
    return this;
@@ -89,7 +85,6 @@ class UpsertCurrentUserVariablesBuilder {
   ...
 }
 DefaultConnector.instance.upsertCurrentUser()
-.email(email)
 .displayName(displayName)
 .execute();
 ```
