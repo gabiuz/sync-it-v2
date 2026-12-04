@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/channel_charts_section.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/app/gpx_lab_assets.dart';
 import 'package:gpx_lab/app/gpx_lab_brand_header.dart';
 import 'package:gpx_lab/app/gpx_lab_theme.dart';
 import 'package:gpx_lab/core/core_engine.dart';
@@ -76,6 +78,42 @@ class _IdleFakePort with NoOpHealthPortMixin implements PlatformIoPort {
 }
 
 void main() {
+  group('GpxLabAssets', () {
+    testWidgets(
+      'every bundled asset in GpxLabAssets resolves as a valid SVG from rootBundle',
+      (tester) async {
+        expect(GpxLabAssets.allBundledAssets, isNotEmpty);
+        expect(GpxLabAssets.allBundledAssets, contains(GpxLabAssets.logo));
+        expect(GpxLabAssets.allBundledAssets, contains(GpxLabAssets.logoDark));
+        expect(GpxLabAssets.onboardingDir, 'assets/onboarding/');
+
+        for (final assetPath in GpxLabAssets.allBundledAssets) {
+          final svg = await rootBundle.loadString(assetPath);
+          expect(svg.length, greaterThan(128), reason: '$assetPath should not be empty');
+          expect(svg.trimLeft().startsWith('<svg'), isTrue, reason: '$assetPath must start with <svg');
+          expect(svg, contains('</svg>'), reason: '$assetPath must be a complete SVG document');
+        }
+      },
+    );
+
+    testWidgets('GpxLabLogoMark renders cleanly in both light and dark themes', (tester) async {
+      for (final theme in [GpxLabTheme.light(), GpxLabTheme.dark()]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const Scaffold(
+              body: Center(child: GpxLabLogoMark(size: 72)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(GpxLabLogoMark), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  });
+
   group('GpxLabTheme & GpxLabBrandColors', () {
     test('builds light and dark Material 3 themes seeded with #1D63ED and cool-slate surfaces', () {
       final light = GpxLabTheme.light();
