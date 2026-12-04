@@ -61,8 +61,34 @@ jobs:
             echo "::warning::Signing secrets not set; falling back to debug signing for manual workflow run."
           fi
 
+      - name: Configure Firebase Android config
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          FIREBASE_ANDROID_API_KEY: ${{ secrets.FIREBASE_ANDROID_API_KEY }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+            echo "Restored android/app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ -n "$FIREBASE_ANDROID_API_KEY" ]; then
+            python3 -c 'import os, pathlib; src = pathlib.Path("android/app/google-services.json.example").read_text(encoding="utf-8"); pathlib.Path("android/app/google-services.json").write_text(src.replace("__FIREBASE_ANDROID_API_KEY__", os.environ["FIREBASE_ANDROID_API_KEY"]), encoding="utf-8")'
+            echo "Rendered android/app/google-services.json from template and FIREBASE_ANDROID_API_KEY secret."
+          else
+            echo "::error::Neither GOOGLE_SERVICES_JSON_BASE64 nor FIREBASE_ANDROID_API_KEY secret is set."
+            exit 1
+          fi
+
       - name: Build release APK
-        run: flutter build apk --release
+        env:
+          FIREBASE_ANDROID_API_KEY: ${{ secrets.FIREBASE_ANDROID_API_KEY }}
+          FIREBASE_IOS_API_KEY: ${{ secrets.FIREBASE_IOS_API_KEY }}
+        run: |
+          if [ -z "$FIREBASE_ANDROID_API_KEY" ]; then
+            echo "::error::FIREBASE_ANDROID_API_KEY secret is not set."
+            exit 1
+          fi
+          flutter build apk --release \
+            --dart-define=FIREBASE_ANDROID_API_KEY="$FIREBASE_ANDROID_API_KEY" \
+            --dart-define=FIREBASE_IOS_API_KEY="$FIREBASE_IOS_API_KEY"
 
       - name: Name APK artifact
         id: artifact

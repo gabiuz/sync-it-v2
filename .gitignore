@@ -44,6 +44,11 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Firebase
+# Firebase & Secrets
+.env
+.env.*
+!.env.example
 .firebase/
 dataconnect/.dataconnect/
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist

@@ -11,6 +11,22 @@ Offline mobile workbench for inspecting, combining, editing, and exporting fitne
 
 ## Development
 
+### Firebase environment setup
+
+Firebase API keys and native Firebase config files are excluded from Git and injected via secret environment variables:
+
+1. Copy `.env.example` to `.env` and fill in `FIREBASE_ANDROID_API_KEY` and `FIREBASE_IOS_API_KEY`.
+2. Copy `android/app/google-services.json.example` to `android/app/google-services.json` and replace `__FIREBASE_ANDROID_API_KEY__` (or download directly from Firebase Console).
+3. Copy `ios/Runner/GoogleService-Info.plist.example` to `ios/Runner/GoogleService-Info.plist` and replace `__FIREBASE_IOS_API_KEY__` (or download directly from Firebase Console).
+
+Run the app with compile-time env defines:
+
+```bash
+flutter run --dart-define-from-file=.env
+```
+
+Analyze and test (no secrets required):
+
 ```bash
 flutter pub get
 flutter analyze --no-fatal-infos
