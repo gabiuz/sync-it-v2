@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "954914179392-ovhq1k9ohqvt6vihmcqk302io42rtgk9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.gabiuz.gpxlab",
+            "certificate_hash": "edaa249c64145fd65e08e8bb4876c25d4e6b45f3"
+          }
+        },
+        {
           "client_id": "954914179392-jp9vf11e88o4f3kuc00f0muiqn96fmt2.apps.googleusercontent.com",
           "client_type": 3
         }
