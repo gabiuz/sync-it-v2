@@ -1,6 +1,7 @@
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'app_preferences.dart';
 import 'channel_blender.dart';
 import 'display_geometry.dart';
 import 'fit_codec.dart';
@@ -13,6 +14,7 @@ import 'sequential_stitcher.dart';
 import 'summary_calculator.dart';
 import 'tcx_codec.dart';
 
+export 'app_preferences.dart';
 export 'health_workout.dart';
 export 'models.dart';
 export 'recent_sessions.dart';
@@ -312,6 +314,16 @@ class CoreEngine {
     String sessionId,
   ) {
     return RecentSessionStore.remove(existing, sessionId);
+  }
+
+  /// Encodes user [preferences] into a JSON payload.
+  static String encodeAppPreferences(AppPreferences preferences) {
+    return AppPreferencesStore.encode(preferences);
+  }
+
+  /// Decodes a JSON payload into [AppPreferences] with defensive fallbacks.
+  static AppPreferences decodeAppPreferences(String? rawJson) {
+    return AppPreferencesStore.decode(rawJson);
   }
 
   /// Assembles an on-device Health Connect / Apple HealthKit [payload] into a
