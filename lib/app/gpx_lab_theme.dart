@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/app_preferences.dart';
+
 /// Harmonized semantic accents for route maps and **Channel** charts across
 /// light and dark cool-slate surfaces.
 @immutable
@@ -90,12 +92,12 @@ class GpxLabBrandColors extends ThemeExtension<GpxLabBrandColors> {
 /// Centralized branding and athletic cobalt-blue Material 3 theme definitions
 /// for **GPX Lab**.
 ///
-/// When the custom brand mark, character/persona, or refined hex arrives,
-/// update [seedColor] (and [GpxLabBrandColors]) in this single module.
+/// Update [seedColor] (and [GpxLabBrandColors]) in this single module if the
+/// brand hex is ever refined.
 abstract final class GpxLabTheme {
   static const String appName = 'GPX Lab';
   static const String appTagline =
-      'Offline activity file workbench. Inspect, edit, and export clean FIT, TCX, or GPX files before uploading.';
+      'Offline activity file workbench. Inspect, edit, and export clean FIT, TCX, GPX, or KML files before uploading.';
   static const String osmUserAgentPackage = 'com.gabiuz.gpxlab';
 
   /// Athletic cobalt-blue brand seed (`#1D63ED`).
@@ -172,4 +174,22 @@ abstract final class GpxLabTheme {
       extensions: <ThemeExtension<dynamic>>[brandColors],
     );
   }
+}
+
+/// Maps persisted [AppThemeMode] values to Flutter's [ThemeMode].
+extension AppThemeModeMapper on AppThemeMode {
+  ThemeMode toFlutterThemeMode() => switch (this) {
+        AppThemeMode.system => ThemeMode.system,
+        AppThemeMode.light => ThemeMode.light,
+        AppThemeMode.dark => ThemeMode.dark,
+      };
+}
+
+/// Maps Flutter's [ThemeMode] values back to [AppThemeMode].
+extension FlutterThemeModeMapper on ThemeMode {
+  AppThemeMode toAppThemeMode() => switch (this) {
+        ThemeMode.system => AppThemeMode.system,
+        ThemeMode.light => AppThemeMode.light,
+        ThemeMode.dark => AppThemeMode.dark,
+      };
 }

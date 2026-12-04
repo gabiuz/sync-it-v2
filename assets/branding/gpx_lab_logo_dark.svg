@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 150 700 700" width="512" height="512" fill="none">
+  <g stroke="#38BDF8" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M 334 454 Q 456 422 548 446"/>
+    <path d="M 667 418 Q 628 468 652 520"/>
+    <line x1="434.4" y1="540.8" x2="692.0" y2="626.0"/>
+    <path d="M 407 555 Q 387 596 410 632 L 516 782"/>
+  </g>
+  <circle cx="568" cy="450" r="16.0" stroke="#38BDF8" stroke-width="14.0" fill="none"/>
+  <g stroke="#F1F5F9" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M 355.1 237.4 L 327 320 L 327 456 L 254 590 L 524 792 L 578 684"/>
+    <line x1="376.1" y1="233.2" x2="485.9" y2="359.8"/>
+    <polyline points="378,284 412,386 327,456"/>
+    <polyline points="462,332 556,332 676,220 676,408 698,466 701,538 688,558 726,604"/>
+    <polyline points="668,236 616,350 676,410"/>
+    <line x1="254.0" y1="590.0" x2="393.7" y2="541.1"/>
+    <polyline points="478,490 546,490 594,542"/>
+    <polyline points="694,468 656,492 654,522 688,558"/>
+    <path d="M 548 632 L 656 670 L 692 670 Q 710 668 722 646"/>
+    <path d="M 480 674 L 515 660 L 640 701 Q 684 708 708 666"/>
+  </g>
+  <g fill="#F1F5F9">
+    <path d="M 502 492 L 552 492 L 566 516 Q 530 524 502 498 Z"/>
+    <path d="M 656 492 L 680 480 L 678 508 Q 664 516 656 508 Z"/>
+    <path d="M 678 622 C 678 606 704 600 726 604 C 744 608 748 624 736 638 C 724 652 702 652 688 642 C 680 636 678 630 678 622 Z"/>
+  </g>
+  <g stroke="#F1F5F9" stroke-width="14.0" fill="none">
+    <circle cx="362" cy="217" r="16.0"/>
+    <circle cx="500" cy="376" r="16.0"/>
+    <circle cx="414" cy="534" r="16.0"/>
+  </g>
+</svg>

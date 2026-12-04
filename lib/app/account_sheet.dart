@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../port/auth_port.dart';
 
 /// Shows the Account bottom sheet for signing in with Google or managing the
-/// active Firebase Authentication session.
+/// active GPX Lab Account session.
 Future<void> showAccountSheet(
   BuildContext context, {
   required AuthPort authPort,
@@ -12,6 +12,7 @@ Future<void> showAccountSheet(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    useSafeArea: true,
     builder: (sheetContext) {
       return SafeArea(
         child: Padding(
@@ -23,8 +24,8 @@ Future<void> showAccountSheet(
   );
 }
 
-/// Reusable Account panel displaying Google Sign-In when signed out and user
-/// details + Sign Out when signed in.
+/// Reusable Account panel displaying Google Sign-In when in Guest Mode and
+/// account details + Sign Out when signed in.
 class AccountSection extends StatefulWidget {
   const AccountSection({
     super.key,
@@ -50,10 +51,13 @@ class _AccountSectionState extends State<AccountSection> {
       _errorMessage = null;
     });
     try {
-      await widget.authPort.signInWithGoogle();
-    } on AuthFailureException catch (e) {
-      if (mounted) {
-        setState(() => _errorMessage = e.message);
+      final result = await widget.authPort.signIn();
+      if (!mounted) return;
+      if (result.outcome == AuthSignInOutcome.failed ||
+          result.outcome == AuthSignInOutcome.unavailable) {
+        setState(() {
+          _errorMessage = result.message ?? 'Google Sign-In failed.';
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -74,10 +78,6 @@ class _AccountSectionState extends State<AccountSection> {
     });
     try {
       await widget.authPort.signOut();
-    } on AuthFailureException catch (e) {
-      if (mounted) {
-        setState(() => _errorMessage = e.message);
-      }
     } catch (e) {
       if (mounted) {
         setState(() => _errorMessage = 'Sign-out failed: $e');
@@ -94,11 +94,12 @@ class _AccountSectionState extends State<AccountSection> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    return StreamBuilder<AuthUser?>(
+    return StreamBuilder<AuthState>(
       stream: widget.authPort.authStateChanges,
-      initialData: widget.authPort.currentUser,
+      initialData: widget.authPort.currentState,
       builder: (context, snapshot) {
-        final user = snapshot.data;
+        final authState = snapshot.data ?? const AuthState.guest();
+        final account = authState.account;
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -140,10 +141,10 @@ class _AccountSectionState extends State<AccountSection> {
               ),
               const SizedBox(height: 12),
             ],
-            if (user == null)
+            if (!authState.isSignedIn || account == null)
               _buildSignedOutCard(context, theme, colors)
             else
-              _buildSignedInCard(context, theme, colors, user),
+              _buildSignedInCard(context, theme, colors, account),
           ],
         );
       },
@@ -166,7 +167,7 @@ class _AccountSectionState extends State<AccountSection> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Sign in with Google to connect your GPX Lab account. Offline file editing always works without signing in.',
+            'Sign in with Google to unlock Activity History and connect your GPX Lab Account. Offline file editing always works in Guest Mode.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.onSurfaceVariant,
             ),
@@ -196,7 +197,7 @@ class _AccountSectionState extends State<AccountSection> {
     BuildContext context,
     ThemeData theme,
     ColorScheme colors,
-    AuthUser user,
+    AuthAccount account,
   ) {
     return Container(
       key: const Key('signed-in-account-card'),
@@ -216,7 +217,7 @@ class _AccountSectionState extends State<AccountSection> {
                 backgroundColor: colors.primaryContainer,
                 foregroundColor: colors.onPrimaryContainer,
                 child: Text(
-                  user.initials,
+                  account.initials,
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: colors.onPrimaryContainer,
                     fontWeight: FontWeight.w700,
@@ -229,18 +230,18 @@ class _AccountSectionState extends State<AccountSection> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      user.label,
+                      account.label,
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (user.email != null &&
-                        user.email!.trim().isNotEmpty &&
-                        user.email != user.label)
+                    if (account.email != null &&
+                        account.email!.trim().isNotEmpty &&
+                        account.email != account.label)
                       Text(
-                        user.email!,
+                        account.email!,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: colors.onSurfaceVariant,
                         ),

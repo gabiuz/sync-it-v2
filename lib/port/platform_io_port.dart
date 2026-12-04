@@ -85,6 +85,13 @@ abstract interface class PlatformIoPort {
   /// Deletes all cached Recent Session files and index from app-private storage.
   Future<void> clearAllRecentSessionFiles();
 
+  /// Reads the persisted App Preferences JSON payload from app-private storage,
+  /// or returns `null` if no preferences have been saved yet.
+  Future<String?> readAppPreferences();
+
+  /// Writes the App Preferences JSON payload to app-private storage.
+  Future<void> writeAppPreferences(String json);
+
   /// Checks whether on-device Health storage (Android Health Connect or
   /// iOS Apple HealthKit) is available on this device.
   Future<HealthPlatformAvailability> checkHealthAvailability();

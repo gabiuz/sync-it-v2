@@ -48,77 +48,78 @@ class _StubIoPort with NoOpHealthPortMixin, InMemoryRecentSessionsPortMixin {
 
 class _FakeAuthPort implements AuthPort {
   _FakeAuthPort({
-    AuthUser? initialUser,
-    this.signInUser,
-    this.signInError,
-    this.cancelSignIn = false,
-  }) : _currentUser = initialUser;
+    AuthState initialState = const AuthState.guest(),
+    this.signInAccount,
+    this.signInResult,
+  }) : _currentState = initialState;
 
-  final StreamController<AuthUser?> _controller =
-      StreamController<AuthUser?>.broadcast();
+  final StreamController<AuthState> _controller =
+      StreamController<AuthState>.broadcast();
 
-  AuthUser? _currentUser;
-  final AuthUser? signInUser;
-  final Object? signInError;
-  final bool cancelSignIn;
+  AuthState _currentState;
+  final AuthAccount? signInAccount;
+  final AuthSignInResult? signInResult;
   int signInCalls = 0;
   int signOutCalls = 0;
 
   @override
-  AuthUser? get currentUser => _currentUser;
+  bool get isHistoryGatingActive => true;
 
   @override
-  Stream<AuthUser?> get authStateChanges => _controller.stream;
+  AuthState get currentState => _currentState;
 
   @override
-  Future<AuthUser?> signInWithGoogle() async {
+  Stream<AuthState> get authStateChanges => _controller.stream;
+
+  @override
+  Future<AuthSignInResult> signIn() async {
     signInCalls++;
-    if (signInError != null) {
-      throw signInError!;
+    if (signInResult != null) {
+      return signInResult!;
     }
-    if (cancelSignIn) {
-      return null;
+    final account = signInAccount;
+    if (account == null) {
+      return const AuthSignInResult(outcome: AuthSignInOutcome.cancelled);
     }
-    _currentUser = signInUser;
-    _controller.add(_currentUser);
-    return _currentUser;
+    _currentState = AuthState.signedIn(account);
+    _controller.add(_currentState);
+    return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
   }
 
   @override
   Future<void> signOut() async {
     signOutCalls++;
-    _currentUser = null;
-    _controller.add(null);
+    _currentState = const AuthState.guest();
+    _controller.add(_currentState);
   }
 
   Future<void> dispose() => _controller.close();
 }
 
 void main() {
-  const sampleUser = AuthUser(
-    uid: 'uid-123',
+  const sampleAccount = AuthAccount(
+    id: 'uid-123',
     email: 'runner@example.com',
     displayName: 'Alex Runner',
-    emailVerified: true,
   );
 
-  test('AuthUser derives label and initials from displayName or email', () {
-    expect(sampleUser.label, 'Alex Runner');
-    expect(sampleUser.initials, 'AR');
+  test('AuthAccount derives label and initials from displayName or email', () {
+    expect(sampleAccount.label, 'Alex Runner');
+    expect(sampleAccount.initials, 'AR');
 
-    const emailOnly = AuthUser(uid: 'u2', email: 'solo@example.com');
+    const emailOnly = AuthAccount(id: 'u2', email: 'solo@example.com');
     expect(emailOnly.label, 'solo@example.com');
     expect(emailOnly.initials, 'SE');
 
-    const minimal = AuthUser(uid: 'u3');
-    expect(minimal.label, 'Google Account');
+    const minimal = AuthAccount(id: 'u3');
+    expect(minimal.label, 'GPX Lab Account');
     expect(minimal.initials, 'G');
   });
 
   testWidgets('signs in with Google and signs out from the Account sheet', (
     tester,
   ) async {
-    final authPort = _FakeAuthPort(signInUser: sampleUser);
+    final authPort = _FakeAuthPort(signInAccount: sampleAccount);
     addTearDown(authPort.dispose);
 
     await tester.pumpWidget(
@@ -145,7 +146,7 @@ void main() {
     expect(find.text('runner@example.com'), findsOneWidget);
     expect(find.byKey(const Key('sign-out-button')), findsOneWidget);
 
-    // Dismiss sheet and verify AppBar shows signed-in user initials badge.
+    // Dismiss sheet and verify AppBar shows signed-in account initials badge.
     Navigator.of(tester.element(find.byKey(const Key('sign-out-button'))))
         .pop();
     await tester.pumpAndSettle();
@@ -162,10 +163,12 @@ void main() {
     expect(find.byKey(const Key('signed-in-account-card')), findsNothing);
   });
 
-  testWidgets('canceled Google Sign-In stays signed out without error banner', (
+  testWidgets('canceled Google Sign-In stays in Guest Mode without error', (
     tester,
   ) async {
-    final authPort = _FakeAuthPort(cancelSignIn: true);
+    final authPort = _FakeAuthPort(
+      signInResult: const AuthSignInResult(outcome: AuthSignInOutcome.cancelled),
+    );
     addTearDown(authPort.dispose);
 
     await tester.pumpWidget(
@@ -190,9 +193,9 @@ void main() {
     tester,
   ) async {
     final authPort = _FakeAuthPort(
-      signInError: const AuthFailureException(
-        'No internet connection. Connect to sign in with Google.',
-        code: 'network-request-failed',
+      signInResult: const AuthSignInResult(
+        outcome: AuthSignInOutcome.failed,
+        message: 'No internet connection. Connect to sign in with Google.',
       ),
     );
     addTearDown(authPort.dispose);
@@ -220,7 +223,9 @@ void main() {
   testWidgets('Settings sheet includes Account section for Google Sign-In', (
     tester,
   ) async {
-    final authPort = _FakeAuthPort(initialUser: sampleUser);
+    final authPort = _FakeAuthPort(
+      initialState: const AuthState.signedIn(sampleAccount),
+    );
     addTearDown(authPort.dispose);
 
     await tester.pumpWidget(

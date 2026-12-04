@@ -1,21 +1,17 @@
-import 'package:flutter/foundation.dart';
+/// Authentication status for the optional **GPX Lab** account seam.
+enum AuthStatus { guest, signedIn }
 
-/// Authenticated user identity surfaced to the GPX Lab UI layer.
-@immutable
-class AuthUser {
-  const AuthUser({
-    required this.uid,
+/// Minimal account identity exposed when signed in through [AuthPort].
+class AuthAccount {
+  const AuthAccount({
+    required this.id,
     this.email,
     this.displayName,
-    this.photoUrl,
-    this.emailVerified = false,
   });
 
-  final String uid;
+  final String id;
   final String? email;
   final String? displayName;
-  final String? photoUrl;
-  final bool emailVerified;
 
   /// Human-friendly display label, falling back to email or a generic label.
   String get label {
@@ -23,7 +19,7 @@ class AuthUser {
     if (name != null && name.isNotEmpty) return name;
     final mail = email?.trim();
     if (mail != null && mail.isNotEmpty) return mail;
-    return 'Google Account';
+    return 'GPX Lab Account';
   }
 
   /// Up to two uppercase initials for compact avatar badges.
@@ -41,70 +37,81 @@ class AuthUser {
     }
     return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
   }
-
-  @override
-  bool operator ==(Object other) {
-    return identical(this, other) ||
-        other is AuthUser &&
-            other.uid == uid &&
-            other.email == email &&
-            other.displayName == displayName &&
-            other.photoUrl == photoUrl &&
-            other.emailVerified == emailVerified;
-  }
-
-  @override
-  int get hashCode =>
-      Object.hash(uid, email, displayName, photoUrl, emailVerified);
 }
 
-/// User-facing failure raised by authentication operations.
-class AuthFailureException implements Exception {
-  const AuthFailureException(this.message, {this.code});
+/// Immutable authentication state exposed by [AuthPort].
+class AuthState {
+  const AuthState({
+    required this.status,
+    this.account,
+  });
 
-  final String message;
-  final String? code;
+  const AuthState.guest()
+      : status = AuthStatus.guest,
+        account = null;
 
-  @override
-  String toString() => message;
+  const AuthState.signedIn(AuthAccount this.account)
+      : status = AuthStatus.signedIn;
+
+  final AuthStatus status;
+  final AuthAccount? account;
+
+  bool get isSignedIn => status == AuthStatus.signedIn && account != null;
 }
 
-/// Port encapsulating user authentication (Firebase Auth + Google Sign-In).
+/// Outcome of an interactive [AuthPort.signIn] attempt.
+enum AuthSignInOutcome { signedIn, cancelled, unavailable, failed }
+
+/// Result returned by [AuthPort.signIn].
+class AuthSignInResult {
+  const AuthSignInResult({
+    required this.outcome,
+    this.message,
+  });
+
+  final AuthSignInOutcome outcome;
+  final String? message;
+}
+
+/// Pure-Dart integration port for optional **GPX Lab** authentication.
 abstract interface class AuthPort {
-  /// Currently signed-in user, or `null` when signed out.
-  AuthUser? get currentUser;
+  AuthState get currentState;
 
-  /// Emits whenever authentication state changes.
-  Stream<AuthUser?> get authStateChanges;
-
-  /// Starts interactive Google Sign-In.
+  /// Broadcasts authentication state transitions.
   ///
-  /// Returns the signed-in [AuthUser], or `null` if the user canceled.
-  /// Throws [AuthFailureException] on authentication errors.
-  Future<AuthUser?> signInWithGoogle();
+  /// Implementations must emit every sign-in, sign-out, and account-change
+  /// transition so shell state stays synchronized with [currentState].
+  Stream<AuthState> get authStateChanges;
 
-  /// Signs out of Firebase Authentication and any cached Google session.
+  /// Whether account gating is currently enforced for cloud/history features.
+  bool get isHistoryGatingActive;
+
+  Future<AuthSignInResult> signIn();
+
+  /// Signs out of the active account session and returns to Guest Mode.
   Future<void> signOut();
 }
 
-/// Safe fallback [AuthPort] used when Firebase is not initialized (e.g., in
-/// isolated unit/widget tests that do not inject a custom [AuthPort]).
-class NoOpAuthPort implements AuthPort {
-  const NoOpAuthPort();
+/// Default offline-first [AuthPort] implementation used before a real auth
+/// provider is wired into `GpxLabApp`.
+class StubAuthPort implements AuthPort {
+  const StubAuthPort();
 
   @override
-  AuthUser? get currentUser => null;
+  AuthState get currentState => const AuthState.guest();
 
   @override
-  Stream<AuthUser?> get authStateChanges => const Stream<AuthUser?>.empty();
+  Stream<AuthState> get authStateChanges => const Stream<AuthState>.empty();
 
   @override
-  Future<AuthUser?> signInWithGoogle() async {
-    throw const AuthFailureException(
-      'Firebase Authentication is not initialized in this environment.',
-      code: 'not-initialized',
-    );
-  }
+  bool get isHistoryGatingActive => false;
+
+  @override
+  Future<AuthSignInResult> signIn() async => const AuthSignInResult(
+        outcome: AuthSignInOutcome.unavailable,
+        message:
+            'GPX Lab Account sign-in is coming soon. You can continue offline in Guest Mode for now.',
+      );
 
   @override
   Future<void> signOut() async {}

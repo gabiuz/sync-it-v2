@@ -13,6 +13,7 @@ class FirebaseAuthPort implements AuthPort {
     GoogleSignIn? googleSignIn,
     String? iosClientId,
     String? serverClientId,
+    this.isHistoryGatingActive = true,
   })  : _auth = firebaseAuth ?? FirebaseAuth.instance,
         _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
         _iosClientId = iosClientId ?? DefaultFirebaseOptions.ios.iosClientId,
@@ -20,11 +21,11 @@ class FirebaseAuthPort implements AuthPort {
             serverClientId ?? DefaultFirebaseOptions.googleServerClientId;
 
   /// Returns a [FirebaseAuthPort] when Firebase is initialized, or a safe
-  /// [NoOpAuthPort] in test environments where `Firebase.initializeApp` has
-  /// not been called.
+  /// [StubAuthPort] in isolated test environments where `Firebase.initializeApp`
+  /// has not been called.
   static AuthPort createDefault() {
     if (Firebase.apps.isEmpty) {
-      return const NoOpAuthPort();
+      return const StubAuthPort();
     }
     return FirebaseAuthPort();
   }
@@ -33,6 +34,9 @@ class FirebaseAuthPort implements AuthPort {
   final GoogleSignIn _googleSignIn;
   final String? _iosClientId;
   final String? _serverClientId;
+
+  @override
+  final bool isHistoryGatingActive;
 
   Future<void>? _googleInitFuture;
 
@@ -47,82 +51,90 @@ class FirebaseAuthPort implements AuthPort {
     );
   }
 
-  static AuthUser? _mapUser(User? user) {
-    if (user == null) return null;
-    return AuthUser(
-      uid: user.uid,
-      email: user.email,
-      displayName: user.displayName,
-      photoUrl: user.photoURL,
-      emailVerified: user.emailVerified,
+  static AuthState _mapState(User? user) {
+    if (user == null) return const AuthState.guest();
+    return AuthState.signedIn(
+      AuthAccount(
+        id: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+      ),
     );
   }
 
   @override
-  AuthUser? get currentUser => _mapUser(_auth.currentUser);
+  AuthState get currentState => _mapState(_auth.currentUser);
 
   @override
-  Stream<AuthUser?> get authStateChanges =>
-      _auth.authStateChanges().map(_mapUser);
+  Stream<AuthState> get authStateChanges =>
+      _auth.authStateChanges().map(_mapState);
 
   @override
-  Future<AuthUser?> signInWithGoogle() async {
+  Future<AuthSignInResult> signIn() async {
     try {
       if (kIsWeb) {
         final credential = await _auth.signInWithPopup(GoogleAuthProvider());
-        return _mapUser(credential.user);
+        if (credential.user == null) {
+          return const AuthSignInResult(
+            outcome: AuthSignInOutcome.failed,
+            message: 'Google Sign-In did not return a user account.',
+          );
+        }
+        return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
       }
 
       await _ensureGoogleSignInInitialized();
       final googleUser = await _googleSignIn.authenticate();
       final idToken = googleUser.authentication.idToken;
       if (idToken == null || idToken.isEmpty) {
-        throw const AuthFailureException(
-          'Google Sign-In did not return an ID token. Please try again.',
-          code: 'missing-id-token',
+        return const AuthSignInResult(
+          outcome: AuthSignInOutcome.failed,
+          message:
+              'Google Sign-In did not return an ID token. Please try again.',
         );
       }
 
       final credential = GoogleAuthProvider.credential(idToken: idToken);
       final userCredential = await _auth.signInWithCredential(credential);
-      return _mapUser(userCredential.user);
+      if (userCredential.user == null) {
+        return const AuthSignInResult(
+          outcome: AuthSignInOutcome.failed,
+          message: 'Google Sign-In did not return a user account.',
+        );
+      }
+      return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
-        return null;
+        return const AuthSignInResult(outcome: AuthSignInOutcome.cancelled);
       }
-      throw AuthFailureException(
-        _mapGoogleSignInError(e),
-        code: e.code.name,
+      return AuthSignInResult(
+        outcome: AuthSignInOutcome.failed,
+        message: _mapGoogleSignInError(e),
       );
     } on FirebaseAuthException catch (e) {
       if (e.code == 'popup-closed-by-user' ||
           e.code == 'cancelled-popup-request') {
-        return null;
+        return const AuthSignInResult(outcome: AuthSignInOutcome.cancelled);
       }
-      throw AuthFailureException(
-        _mapFirebaseAuthError(e),
-        code: e.code,
+      return AuthSignInResult(
+        outcome: AuthSignInOutcome.failed,
+        message: _mapFirebaseAuthError(e),
       );
-    } on AuthFailureException {
-      rethrow;
     } catch (e) {
-      throw AuthFailureException('Google Sign-In failed: $e');
+      return AuthSignInResult(
+        outcome: AuthSignInOutcome.failed,
+        message: 'Google Sign-In failed: $e',
+      );
     }
   }
 
   @override
   Future<void> signOut() async {
-    try {
-      if (!kIsWeb) {
-        await _ensureGoogleSignInInitialized();
-        await _googleSignIn.signOut();
-      }
-      await _auth.signOut();
-    } on FirebaseAuthException catch (e) {
-      throw AuthFailureException(_mapFirebaseAuthError(e), code: e.code);
-    } catch (e) {
-      throw AuthFailureException('Sign-out failed: $e');
+    if (!kIsWeb) {
+      await _ensureGoogleSignInInitialized();
+      await _googleSignIn.signOut();
     }
+    await _auth.signOut();
   }
 
   static String _mapGoogleSignInError(GoogleSignInException e) {

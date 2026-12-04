@@ -4,8 +4,10 @@ import '../core/core_engine.dart';
 import '../port/auth_port.dart';
 import 'account_sheet.dart';
 import 'activity_formatters.dart';
+import 'gpx_lab_assets.dart';
 import 'gpx_lab_brand_header.dart';
 import 'gpx_lab_theme.dart';
+import 'quick_guide_sheet.dart';
 import 'settings_sheet.dart';
 
 class StartScreen extends StatefulWidget {
@@ -23,8 +25,9 @@ class StartScreen extends StatefulWidget {
     this.themeMode = ThemeMode.system,
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
+    this.onReplayOnboarding,
     this.authPort,
-    this.currentUser,
+    this.authState = const AuthState.guest(),
     this.isLoading = false,
     this.errorMessage,
   });
@@ -41,8 +44,9 @@ class StartScreen extends StatefulWidget {
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
+  final VoidCallback? onReplayOnboarding;
   final AuthPort? authPort;
-  final AuthUser? currentUser;
+  final AuthState authState;
   final bool isLoading;
   final String? errorMessage;
 
@@ -109,7 +113,7 @@ class _StartScreenState extends State<StartScreen>
           key: const Key('clear-history-dialog'),
           title: const Text('Clear History?'),
           content: const Text(
-            'This removes all Recent Sessions and deletes their cached local files.',
+            'This removes all saved activities from Activity History and deletes their cached local files.',
           ),
           actions: [
             TextButton(
@@ -137,6 +141,8 @@ class _StartScreenState extends State<StartScreen>
       initialThemeMode: widget.themeMode,
       onUnitSystemChanged: widget.onUnitSystemChanged ?? (_) {},
       onThemeModeChanged: widget.onThemeModeChanged ?? (_) {},
+      onOpenQuickGuide: () => showQuickGuideSheet(context),
+      onReplayOnboarding: widget.onReplayOnboarding,
       authPort: widget.authPort,
     );
   }
@@ -150,7 +156,6 @@ class _StartScreenState extends State<StartScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final hasSessions = widget.recentSessions.isNotEmpty;
 
     return Stack(
@@ -161,10 +166,9 @@ class _StartScreenState extends State<StartScreen>
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.route_rounded,
-                  color: colors.primary,
-                  size: 24,
+                const GpxLabLogoMark(
+                  key: Key('app-bar-brand-logo'),
+                  size: 28,
                 ),
                 const SizedBox(width: 8),
                 Text(
@@ -187,25 +191,33 @@ class _StartScreenState extends State<StartScreen>
               if (widget.authPort != null)
                 IconButton(
                   key: const Key('account-button'),
-                  tooltip: widget.currentUser != null
-                      ? 'Account (${widget.currentUser!.label})'
+                  tooltip: widget.authState.isSignedIn
+                      ? 'Account (${widget.authState.account!.label})'
                       : 'Sign in',
                   onPressed: _openAccount,
-                  icon: widget.currentUser != null
+                  icon: widget.authState.isSignedIn
                       ? CircleAvatar(
                           radius: 13,
-                          backgroundColor: colors.primaryContainer,
-                          foregroundColor: colors.onPrimaryContainer,
+                          backgroundColor:
+                              theme.colorScheme.primaryContainer,
+                          foregroundColor:
+                              theme.colorScheme.onPrimaryContainer,
                           child: Text(
-                            widget.currentUser!.initials,
+                            widget.authState.account!.initials,
                             style: theme.textTheme.labelSmall?.copyWith(
-                              color: colors.onPrimaryContainer,
+                              color: theme.colorScheme.onPrimaryContainer,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                         )
                       : const Icon(Icons.account_circle_outlined),
                 ),
+              IconButton(
+                key: const Key('help-button'),
+                tooltip: 'Quick Guide',
+                onPressed: () => showQuickGuideSheet(context),
+                icon: const Icon(Icons.help_outline),
+              ),
               IconButton(
                 key: const Key('settings-button'),
                 tooltip: 'Settings',
@@ -291,7 +303,7 @@ class _StartScreenState extends State<StartScreen>
             child: Row(
               children: [
                 Text(
-                  'Recent Sessions',
+                  'Recent Activities',
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: colors.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
