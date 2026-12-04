@@ -286,11 +286,11 @@ void main() {
         expect(fakePort.recentSessionsIndexJson, isNotNull);
         expect(fakePort.cachedSessionFiles, isNotEmpty);
 
-        // Return Home and verify the Health import appears in Recent Sessions.
+        // Return Home and verify the Health import appears in Recent Activities.
         await tester.tap(find.byTooltip('Back to Start'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Recent Sessions'), findsOneWidget);
+        expect(find.text('Recent Activities'), findsOneWidget);
         expect(find.text('Huawei Watch Run'), findsOneWidget);
 
         // Reopen the Recent Session from Home and verify it loads back into Workbench.

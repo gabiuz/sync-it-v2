@@ -12,7 +12,9 @@ import 'platform_io_port.dart';
 
 /// Production [PlatformIoPort] backed by file_picker, path_provider, and share_plus.
 class DevicePlatformIoPort implements PlatformIoPort {
-  const DevicePlatformIoPort();
+  const DevicePlatformIoPort({this.supportDirectoryProvider});
+
+  final Future<Directory> Function()? supportDirectoryProvider;
 
   static const MethodChannel _incomingMethodChannel = MethodChannel(
     'com.gabiuz.gpx_lab/incoming_files',
@@ -185,11 +187,43 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return IncomingSourceBatch(files: files, errors: errors);
   }
 
+  Future<Directory> _supportDirectory() {
+    final provider = supportDirectoryProvider;
+    return provider != null ? provider() : getApplicationSupportDirectory();
+  }
+
   Future<Directory> _recentSessionsRootDir() async {
-    final supportDir = await getApplicationSupportDirectory();
+    final supportDir = await _supportDirectory();
     return Directory(
       '${supportDir.path}${Platform.pathSeparator}recent_sessions',
     );
+  }
+
+  Future<String?> _readJsonFileOrNull(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      return await file.readAsString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeAtomicJson(
+    Directory directory,
+    String fileName,
+    String json,
+  ) async {
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    final tempFile = File(
+      '${directory.path}${Platform.pathSeparator}$fileName.tmp',
+    );
+    final targetFile = File(
+      '${directory.path}${Platform.pathSeparator}$fileName',
+    );
+    await tempFile.writeAsString(json, flush: true);
+    await tempFile.rename(targetFile.path);
   }
 
   static String _safePathSegment(String raw) {
@@ -204,9 +238,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<String?> readRecentSessionsIndex() async {
     try {
       final root = await _recentSessionsRootDir();
-      final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
-      if (!await indexFile.exists()) return null;
-      return await indexFile.readAsString();
+      return await _readJsonFileOrNull(
+        File('${root.path}${Platform.pathSeparator}index.json'),
+      );
     } catch (_) {
       return null;
     }
@@ -215,13 +249,25 @@ class DevicePlatformIoPort implements PlatformIoPort {
   @override
   Future<void> writeRecentSessionsIndex(String json) async {
     final root = await _recentSessionsRootDir();
-    if (!await root.exists()) {
-      await root.create(recursive: true);
+    await _writeAtomicJson(root, 'index.json', json);
+  }
+
+  @override
+  Future<String?> readAppPreferences() async {
+    try {
+      final supportDir = await _supportDirectory();
+      return await _readJsonFileOrNull(
+        File('${supportDir.path}${Platform.pathSeparator}app_preferences.json'),
+      );
+    } catch (_) {
+      return null;
     }
-    final tempFile = File('${root.path}${Platform.pathSeparator}index.json.tmp');
-    final indexFile = File('${root.path}${Platform.pathSeparator}index.json');
-    await tempFile.writeAsString(json, flush: true);
-    await tempFile.rename(indexFile.path);
+  }
+
+  @override
+  Future<void> writeAppPreferences(String json) async {
+    final supportDir = await _supportDirectory();
+    await _writeAtomicJson(supportDir, 'app_preferences.json', json);
   }
 
   @override

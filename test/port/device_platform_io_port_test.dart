@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/device_platform_io_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
@@ -353,6 +355,61 @@ void main() {
         expect(
           find.textContaining('Unsupported file type "photo.jpg".'),
           findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('DevicePlatformIoPort app preferences persistence', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('gpx_lab_prefs_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('readAppPreferences returns null when file does not exist', () async {
+      final port = DevicePlatformIoPort(
+        supportDirectoryProvider: () async => tempDir,
+      );
+      expect(await port.readAppPreferences(), isNull);
+    });
+
+    test(
+      'writeAppPreferences atomically writes and overwrites app_preferences.json without leaving temp files',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        const first = AppPreferences(
+          unitSystem: UnitSystem.imperial,
+          themeMode: AppThemeMode.dark,
+          onboardingCompleted: false,
+        );
+        await port.writeAppPreferences(CoreEngine.encodeAppPreferences(first));
+
+        final rawFirst = await port.readAppPreferences();
+        expect(CoreEngine.decodeAppPreferences(rawFirst), first);
+        expect(
+          File('${tempDir.path}${Platform.pathSeparator}app_preferences.json.tmp')
+              .existsSync(),
+          isFalse,
+        );
+
+        final second = first.copyWith(onboardingCompleted: true);
+        await port.writeAppPreferences(CoreEngine.encodeAppPreferences(second));
+
+        final rawSecond = await port.readAppPreferences();
+        expect(CoreEngine.decodeAppPreferences(rawSecond), second);
+        expect(
+          File('${tempDir.path}${Platform.pathSeparator}app_preferences.json.tmp')
+              .existsSync(),
+          isFalse,
         );
       },
     );

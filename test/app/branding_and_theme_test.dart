@@ -11,8 +11,10 @@ import 'package:gpx_lab/port/platform_io_port.dart';
 
 import 'test_helpers.dart';
 
-class _IdleFakePort with NoOpHealthPortMixin implements PlatformIoPort {
-  const _IdleFakePort();
+class _IdleFakePort
+    with NoOpHealthPortMixin, InMemoryAppPreferencesPortMixin
+    implements PlatformIoPort {
+  _IdleFakePort();
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => null;
@@ -227,7 +229,7 @@ void main() {
       'GpxLabApp renders mascot-first logo in StartScreen AppBar and brand header across light and dark modes',
       (tester) async {
         await tester.pumpWidget(
-          const GpxLabApp(platformIoPort: _IdleFakePort()),
+          GpxLabApp(platformIoPort: _IdleFakePort()),
         );
         await tester.pumpAndSettle();
 

@@ -1,8 +1,6 @@
-/// Display unit system for distances, elevations, and paces.
-enum UnitSystem {
-  metric,
-  imperial,
-}
+import '../core/app_preferences.dart';
+
+export '../core/app_preferences.dart' show UnitSystem;
 
 const double _metersPerMile = 1609.344;
 const double _feetPerMeter = 3.28084;

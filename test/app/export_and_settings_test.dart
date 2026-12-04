@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
 import 'test_helpers.dart';
@@ -262,6 +263,10 @@ void main() {
 
       await tester.tap(find.text('Imperial'));
       await tester.pumpAndSettle();
+      expect(
+        CoreEngine.decodeAppPreferences(port.appPreferencesJson).unitSystem,
+        UnitSystem.imperial,
+      );
 
       // Dismiss sheet
       await tester.tapAt(const Offset(20, 20));
@@ -306,6 +311,10 @@ void main() {
         Theme.of(tester.element(find.byType(Scaffold).first)).brightness,
         Brightness.dark,
       );
+      expect(
+        CoreEngine.decodeAppPreferences(port.appPreferencesJson).themeMode,
+        AppThemeMode.dark,
+      );
 
       await tester.tap(find.text('Light'));
       await tester.pumpAndSettle();
@@ -317,12 +326,20 @@ void main() {
         Theme.of(tester.element(find.byType(Scaffold).first)).brightness,
         Brightness.light,
       );
+      expect(
+        CoreEngine.decodeAppPreferences(port.appPreferencesJson).themeMode,
+        AppThemeMode.light,
+      );
 
       await tester.tap(find.text('System'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
         ThemeMode.system,
+      );
+      expect(
+        CoreEngine.decodeAppPreferences(port.appPreferencesJson).themeMode,
+        AppThemeMode.system,
       );
     },
   );
