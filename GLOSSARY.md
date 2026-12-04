@@ -8,13 +8,17 @@ A mobile workbench for inspecting, combining, editing, and exporting fitness act
 An imported GPX, TCX, FIT, or KML file exported from a watch or wellness app as input to an editing session.
 _Avoid_: Raw file, track file, upload
 
+**Health Workout**:
+An external workout record read on-device from Apple Health or Health Connect that can be imported as an **Activity** or used to enrich an **Activity**'s missing **Channels**.
+_Avoid_: Health file, health session
+
 **Export File**:
 The generated GPX, TCX, FIT, or KML file produced from an edited activity for manual upload or sharing to a target platform.
 _Avoid_: Output file, download
 
 **Activity**:
-The format-independent representation of a single workout built from one or more source files for inspection, editing, and export.
-_Avoid_: Workout, session, recording
+The format-independent representation of a single workout built from one or more **Source Files** or a **Health Workout** for inspection, editing, and export.
+_Avoid_: Session, recording, unqualified workout
 
 **Trackpoint**:
 A single timestamped sample along an activity's timeline carrying optional values for each channel.
@@ -47,3 +51,15 @@ _Avoid_: Distance bug, GPS drift
 **Distance Override**:
 A user-specified target total distance that proportionally scales an activity's cumulative distance channel across its timeline.
 _Avoid_: Distance hack, fake distance
+
+**Account**:
+A GPX Lab user identity that unlocks persistent **Activity History** across sessions.
+_Avoid_: Profile, login
+
+**Guest Mode**:
+Using GPX Lab offline without signing into an **Account**, with full **Source File** import, editing, and **Export File** support but no saved **Activity History**.
+_Avoid_: Anonymous mode, trial mode
+
+**Activity History**:
+The offline-first log of past edited **Activities** stored for a signed-in **Account** so they can be reopened later.
+_Avoid_: History log, recent sessions, edit log
