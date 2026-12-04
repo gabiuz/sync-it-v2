@@ -140,6 +140,11 @@ class _FakeAuthPort implements AuthPort {
       message: 'Coming soon',
     );
   }
+
+  @override
+  Future<void> signOut() async {
+    emitState(const AuthState.guest());
+  }
 }
 
 Widget _wrapOnboarding({

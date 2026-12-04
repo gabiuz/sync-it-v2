@@ -1,0 +1,22 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "GPX Lab",
+        "supportEmail": "joshkopo41@gmail.com",
+        "authorizedRedirectUris": [
+          "https://gpx-lab.firebaseapp.com/__/auth/handler"
+        ]
+      }
+    }
+  },
+  "dataconnect": {
+    "source": "dataconnect"
+  },
+  "emulators": {
+    "dataconnect": {
+      "port": 9399,
+      "dataDir": "dataconnect/.dataconnect/pgliteData"
+    }
+  }
+}

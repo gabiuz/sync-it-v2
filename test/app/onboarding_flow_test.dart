@@ -171,6 +171,9 @@ class _SignedInFakeAuthPort implements AuthPort {
   @override
   Future<AuthSignInResult> signIn() async =>
       const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
+
+  @override
+  Future<void> signOut() async {}
 }
 
 Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));

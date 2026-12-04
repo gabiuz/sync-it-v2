@@ -108,6 +108,11 @@ class _ControllableAuthPort implements AuthPort {
     }
     return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
   }
+
+  @override
+  Future<void> signOut() async {
+    emitState(const AuthState.guest());
+  }
 }
 
 Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));

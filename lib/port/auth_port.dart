@@ -12,6 +12,31 @@ class AuthAccount {
   final String id;
   final String? email;
   final String? displayName;
+
+  /// Human-friendly display label, falling back to email or a generic label.
+  String get label {
+    final name = displayName?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    final mail = email?.trim();
+    if (mail != null && mail.isNotEmpty) return mail;
+    return 'GPX Lab Account';
+  }
+
+  /// Up to two uppercase initials for compact avatar badges.
+  String get initials {
+    final source = (displayName?.trim().isNotEmpty == true)
+        ? displayName!.trim()
+        : (email?.trim().isNotEmpty == true ? email!.trim() : 'G');
+    final parts = source
+        .split(RegExp(r'[\s@._-]+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'G';
+    if (parts.length == 1) {
+      return parts.first.substring(0, 1).toUpperCase();
+    }
+    return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
+  }
 }
 
 /// Immutable authentication state exposed by [AuthPort].
@@ -62,6 +87,9 @@ abstract interface class AuthPort {
   bool get isHistoryGatingActive;
 
   Future<AuthSignInResult> signIn();
+
+  /// Signs out of the active account session and returns to Guest Mode.
+  Future<void> signOut();
 }
 
 /// Default offline-first [AuthPort] implementation used before a real auth
@@ -84,4 +112,7 @@ class StubAuthPort implements AuthPort {
         message:
             'GPX Lab Account sign-in is coming soon. You can continue offline in Guest Mode for now.',
       );
+
+  @override
+  Future<void> signOut() async {}
 }

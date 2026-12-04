@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/core_engine.dart';
 import '../port/auth_port.dart';
 import '../port/device_platform_io_port.dart';
+import '../port/firebase_auth_port.dart';
 import '../port/platform_io_port.dart';
 import 'gpx_lab_theme.dart';
 import 'health_import_sheet.dart';
@@ -51,7 +52,7 @@ class _GpxLabAppState extends State<GpxLabApp> {
       darkTheme: GpxLabTheme.dark(),
       home: _GpxLabShell(
         platformIoPort: widget.platformIoPort ?? const DevicePlatformIoPort(),
-        authPort: widget.authPort ?? const StubAuthPort(),
+        authPort: widget.authPort ?? FirebaseAuthPort.createDefault(),
         onboardingVisuals: widget.onboardingVisuals,
         unitSystem: _unitSystem,
         themeMode: _themeMode,
@@ -1339,6 +1340,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             onUnitSystemChanged: _handleUnitSystemChanged,
             onThemeModeChanged: _handleThemeModeChanged,
             onReplayOnboarding: _startReplayOnboarding,
+            authPort: widget.authPort,
+            authState: _authState,
             isLoading: _isLoading,
             errorMessage: _errorMessage,
           )
@@ -1356,6 +1359,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             initialStitchParts: _stitchParts,
             initialStitchConfig: _stitchConfig,
             platformIoPort: widget.platformIoPort,
+            authPort: widget.authPort,
             unitSystem: _currentUnitSystem,
             themeMode: _currentThemeMode,
             onUnitSystemChanged: _handleUnitSystemChanged,

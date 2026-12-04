@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
+import '../port/auth_port.dart';
+import 'account_sheet.dart';
 import 'activity_formatters.dart';
 import 'gpx_lab_assets.dart';
 import 'gpx_lab_brand_header.dart';
@@ -24,6 +26,8 @@ class StartScreen extends StatefulWidget {
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
     this.onReplayOnboarding,
+    this.authPort,
+    this.authState = const AuthState.guest(),
     this.isLoading = false,
     this.errorMessage,
   });
@@ -41,6 +45,8 @@ class StartScreen extends StatefulWidget {
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
   final VoidCallback? onReplayOnboarding;
+  final AuthPort? authPort;
+  final AuthState authState;
   final bool isLoading;
   final String? errorMessage;
 
@@ -137,7 +143,14 @@ class _StartScreenState extends State<StartScreen>
       onThemeModeChanged: widget.onThemeModeChanged ?? (_) {},
       onOpenQuickGuide: () => showQuickGuideSheet(context),
       onReplayOnboarding: widget.onReplayOnboarding,
+      authPort: widget.authPort,
     );
+  }
+
+  void _openAccount() {
+    final authPort = widget.authPort;
+    if (authPort == null) return;
+    showAccountSheet(context, authPort: authPort);
   }
 
   @override
@@ -174,6 +187,30 @@ class _StartScreenState extends State<StartScreen>
                   tooltip: 'Clear History',
                   onPressed: widget.isLoading ? null : _confirmClearHistory,
                   icon: const Icon(Icons.delete_sweep_outlined),
+                ),
+              if (widget.authPort != null)
+                IconButton(
+                  key: const Key('account-button'),
+                  tooltip: widget.authState.isSignedIn
+                      ? 'Account (${widget.authState.account!.label})'
+                      : 'Sign in',
+                  onPressed: _openAccount,
+                  icon: widget.authState.isSignedIn
+                      ? CircleAvatar(
+                          radius: 13,
+                          backgroundColor:
+                              theme.colorScheme.primaryContainer,
+                          foregroundColor:
+                              theme.colorScheme.onPrimaryContainer,
+                          child: Text(
+                            widget.authState.account!.initials,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onPrimaryContainer,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        )
+                      : const Icon(Icons.account_circle_outlined),
                 ),
               IconButton(
                 key: const Key('help-button'),

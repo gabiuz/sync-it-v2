@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../port/auth_port.dart';
+import 'account_sheet.dart';
 import 'activity_formatters.dart';
 
 /// Shows the Settings bottom sheet for display units, app theme, and optional
@@ -12,6 +14,7 @@ Future<void> showSettingsSheet(
   required ValueChanged<ThemeMode> onThemeModeChanged,
   VoidCallback? onOpenQuickGuide,
   VoidCallback? onReplayOnboarding,
+  AuthPort? authPort,
 }) {
   var unitSystem = initialUnitSystem;
   var themeMode = initialThemeMode;
@@ -123,6 +126,10 @@ Future<void> showSettingsSheet(
                           onReplayOnboarding();
                         },
                       ),
+                  ],
+                  if (authPort != null) ...[
+                    const Divider(height: 28),
+                    AccountSection(authPort: authPort, compact: true),
                   ],
                 ],
               ),

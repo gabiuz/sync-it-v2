@@ -1,0 +1,46 @@
+{
+  "project_info": {
+    "project_number": "954914179392",
+    "project_id": "gpx-lab",
+    "storage_bucket": "gpx-lab.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:954914179392:android:8213dd0b338034e05312a5",
+        "android_client_info": {
+          "package_name": "com.gabiuz.gpxlab"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "954914179392-jp9vf11e88o4f3kuc00f0muiqn96fmt2.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCn_VmI2Sb-cat-siZZdls_wa2JEBB4kZQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "954914179392-jp9vf11e88o4f3kuc00f0muiqn96fmt2.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "954914179392-kt91l3ca42ku0kkrej962m6lj8hmn3rk.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.gabiuz.gpxlab"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
