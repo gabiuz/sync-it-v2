@@ -41,13 +41,40 @@ mixin NoOpHealthPortMixin implements PlatformIoPort {
       HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 }
 
+/// Default in-memory implementation of the App Preferences persistence methods
+/// on [PlatformIoPort] for widget tests.
+mixin InMemoryAppPreferencesPortMixin implements PlatformIoPort {
+  String? appPreferencesJson = CoreEngine.encodeAppPreferences(
+    const AppPreferences(onboardingCompleted: true),
+  );
+
+  @override
+  Future<String?> readAppPreferences() async => appPreferencesJson;
+
+  @override
+  Future<void> writeAppPreferences(String json) async {
+    appPreferencesJson = json;
+  }
+}
+
 /// Default in-memory implementation of the Recent Sessions persistence methods
 /// on [PlatformIoPort] for widget tests.
 mixin InMemoryRecentSessionsPortMixin on Object
     implements PlatformIoPort, NoOpHealthPortMixin {
+  String? appPreferencesJson = CoreEngine.encodeAppPreferences(
+    const AppPreferences(onboardingCompleted: true),
+  );
   String? recentSessionsIndexJson;
   final Map<String, Map<String, Uint8List>> cachedSessionFiles =
       <String, Map<String, Uint8List>>{};
+
+  @override
+  Future<String?> readAppPreferences() async => appPreferencesJson;
+
+  @override
+  Future<void> writeAppPreferences(String json) async {
+    appPreferencesJson = json;
+  }
 
   @override
   Future<String?> readRecentSessionsIndex() async => recentSessionsIndexJson;
