@@ -198,6 +198,10 @@ void main() {
 
         expect(find.byKey(const Key('onboarding-screen')), findsOneWidget);
         expect(
+          find.byKey(const Key('onboarding-visual-welcome-mark')),
+          findsOneWidget,
+        );
+        expect(
           tester
               .widget<Text>(
                 find.byKey(const Key('onboarding-step-indicator')),

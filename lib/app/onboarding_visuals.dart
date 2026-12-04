@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'gpx_lab_assets.dart';
 import 'gpx_lab_theme.dart';
 
 /// Drop-in visual slots for the four **GPX Lab** onboarding steps so custom
@@ -18,18 +19,16 @@ class OnboardingVisuals {
   final WidgetBuilder? healthAccessVisual;
   final WidgetBuilder? accountVisual;
 
-  /// Builds the Welcome step visual slot, falling back to a theme-aware
-  /// placeholder when [welcomeVisual] is not provided.
+  /// Builds the Welcome step visual slot, defaulting to the bundled
+  /// mascot-first [GpxLabLogoMark] when [welcomeVisual] is not provided.
   Widget buildWelcomeVisual(BuildContext context) {
-    final brand = GpxLabBrandColors.of(context);
-    return _buildSlot(
-      context,
-      slotKey: const Key('onboarding-visual-welcome-slot'),
-      placeholderKey: const Key('onboarding-visual-welcome-placeholder'),
-      customBuilder: welcomeVisual,
-      primaryIcon: Icons.route_rounded,
-      secondaryIcon: Icons.tune_rounded,
-      accentColor: brand.routeLine,
+    return KeyedSubtree(
+      key: const Key('onboarding-visual-welcome-slot'),
+      child: welcomeVisual?.call(context) ??
+          const GpxLabLogoMark(
+            key: Key('onboarding-visual-welcome-mark'),
+            size: 104,
+          ),
     );
   }
 

@@ -38,43 +38,51 @@ void main() {
 
   group('OnboardingVisuals slot contract', () {
     testWidgets(
-      'renders default theme-aware placeholders and allows swapping each slot independently',
+      'renders mascot-first Welcome logo and theme-aware placeholders across light/dark themes, and allows swapping each slot independently',
       (tester) async {
         const defaultVisuals = OnboardingVisuals();
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: GpxLabTheme.light(),
-            home: Scaffold(
-              body: Builder(
-                builder: (context) => Column(
-                  children: [
-                    defaultVisuals.buildWelcomeVisual(context),
-                    defaultVisuals.buildUnitsAndThemeVisual(context),
-                    defaultVisuals.buildHealthAccessVisual(context),
-                    defaultVisuals.buildAccountVisual(context),
-                  ],
+        for (final theme in [GpxLabTheme.light(), GpxLabTheme.dark()]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => Column(
+                    children: [
+                      defaultVisuals.buildWelcomeVisual(context),
+                      defaultVisuals.buildUnitsAndThemeVisual(context),
+                      defaultVisuals.buildHealthAccessVisual(context),
+                      defaultVisuals.buildAccountVisual(context),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        );
+          );
+          await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const Key('onboarding-visual-welcome-placeholder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const Key('onboarding-visual-units-theme-placeholder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const Key('onboarding-visual-health-placeholder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const Key('onboarding-visual-account-placeholder')),
-          findsOneWidget,
-        );
+          expect(
+            find.byKey(const Key('onboarding-visual-welcome-mark')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('onboarding-visual-welcome-placeholder')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const Key('onboarding-visual-units-theme-placeholder')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('onboarding-visual-health-placeholder')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('onboarding-visual-account-placeholder')),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        }
 
         final customVisuals = OnboardingVisuals(
           welcomeVisual: (_) => const SizedBox(
@@ -105,11 +113,12 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('custom-welcome-art')), findsOneWidget);
         expect(find.byKey(const Key('custom-account-art')), findsOneWidget);
         expect(
-          find.byKey(const Key('onboarding-visual-welcome-placeholder')),
+          find.byKey(const Key('onboarding-visual-welcome-mark')),
           findsNothing,
         );
         expect(
