@@ -911,11 +911,6 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         result: result,
       );
       if (!mounted) return;
-      if (!_healthConnected) {
-        _healthConnected = true;
-        unawaited(_persistPreferences(healthConnected: true));
-      }
-
       setState(() {
         _parseResult = result;
         _sourceFileName = picked.fileName;

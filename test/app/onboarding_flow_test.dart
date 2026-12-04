@@ -529,5 +529,58 @@ void main() {
         expect(find.text('Morning Canal Run'), findsWidgets);
       },
     );
+
+    testWidgets(
+      'Importing a regular GPX source file does not mark healthConnected true or show Health connected on replay',
+      (tester) async {
+        final prefsJson = CoreEngine.encodeAppPreferences(
+          const AppPreferences(
+            onboardingCompleted: true,
+            healthConnected: false,
+          ),
+        );
+        final port = _OnboardingFlowFakePort(
+          initialAppPreferencesJson: prefsJson,
+          availability: HealthPlatformAvailability.available,
+          nextPickedFile: PickedSourceFile(
+            fileName: 'morning_run.gpx',
+            bytes: _utf8(_sampleGpx),
+          ),
+        );
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tester.pumpAndSettle();
+
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _settleIsolateWork(tester);
+
+        expect(find.text('Overview'), findsOneWidget);
+        expect(
+          CoreEngine.decodeAppPreferences(port.appPreferencesJson)
+              .healthConnected,
+          isFalse,
+        );
+
+        // Replay onboarding from Workbench Settings -> Step 3 must not show "Health connected"
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings-replay-onboarding-button')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Step 3 of 4'), findsOneWidget);
+        expect(find.text('Health connected'), findsNothing);
+        expect(
+          find.byKey(const Key('onboarding-connect-health-button')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
