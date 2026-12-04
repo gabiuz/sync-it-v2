@@ -60,30 +60,38 @@ abstract interface class PlatformIoPort {
   Stream<IncomingSourceBatch> get incomingSourceBatches;
 
   /// Reads the persisted Recent Sessions JSON index from app-private storage,
-  /// or returns `null` if no history has been saved yet.
-  Future<String?> readRecentSessionsIndex();
+  /// scoped to [accountId] when provided, or returns `null` if no history has
+  /// been saved yet.
+  Future<String?> readRecentSessionsIndex({String? accountId});
 
-  /// Writes the Recent Sessions JSON index to app-private storage.
-  Future<void> writeRecentSessionsIndex(String json);
+  /// Writes the Recent Sessions JSON index to app-private storage, scoped to
+  /// [accountId] when provided.
+  Future<void> writeRecentSessionsIndex(String json, {String? accountId});
 
-  /// Saves a cached Source File for [sessionId] in app-private storage.
+  /// Saves a cached Source File for [sessionId] in app-private storage, scoped
+  /// to [accountId] when provided.
   Future<void> writeRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
     required Uint8List bytes,
+    String? accountId,
   });
 
-  /// Reads a cached Source File for [sessionId], or `null` if missing.
+  /// Reads a cached Source File for [sessionId], scoped to [accountId] when
+  /// provided, or `null` if missing.
   Future<Uint8List?> readRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
+    String? accountId,
   });
 
-  /// Deletes cached Source Files for [sessionId] from app-private storage.
-  Future<void> deleteRecentSessionFiles(String sessionId);
+  /// Deletes cached Source Files for [sessionId] from app-private storage,
+  /// scoped to [accountId] when provided.
+  Future<void> deleteRecentSessionFiles(String sessionId, {String? accountId});
 
-  /// Deletes all cached Recent Session files and index from app-private storage.
-  Future<void> clearAllRecentSessionFiles();
+  /// Deletes all cached Recent Session files and index from app-private
+  /// storage, scoped to [accountId] when provided.
+  Future<void> clearAllRecentSessionFiles({String? accountId});
 
   /// Reads the persisted App Preferences JSON payload from app-private storage,
   /// or returns `null` if no preferences have been saved yet.

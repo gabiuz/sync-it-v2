@@ -70,23 +70,27 @@ class _OnboardingFlowFakePort
   }
 
   @override
-  Future<String?> readRecentSessionsIndex() async {
+  Future<String?> readRecentSessionsIndex({String? accountId}) async {
     if (throwOnReadRecentSessionsIndex) {
       throw StateError('Recent sessions index read failed');
     }
-    return recentSessionsIndexJson;
+    return recentSessionsIndexForAccount(accountId);
   }
 
   @override
-  Future<void> writeRecentSessionsIndex(String json) async {
+  Future<void> writeRecentSessionsIndex(
+    String json, {
+    String? accountId,
+  }) async {
     writeRecentSessionsIndexCalls++;
-    recentSessionsIndexJson = json;
+    setRecentSessionsIndexForAccount(accountId, json);
   }
 
   @override
   Future<Uint8List?> readRecentSessionSourceFile({
     required String sessionId,
     required String storedFileName,
+    String? accountId,
   }) async {
     final completer = readSessionSourceCompleter;
     if (completer != null) {
@@ -95,6 +99,7 @@ class _OnboardingFlowFakePort
     return super.readRecentSessionSourceFile(
       sessionId: sessionId,
       storedFileName: storedFileName,
+      accountId: accountId,
     );
   }
 
@@ -879,7 +884,10 @@ void main() {
             const AppPreferences(onboardingCompleted: true),
           ),
           readSessionSourceCompleter: readCompleter,
-        )..recentSessionsIndexJson = CoreEngine.encodeRecentSessions([session]);
+        )..setRecentSessionsIndexForAccount(
+            'u1',
+            CoreEngine.encodeRecentSessions([session]),
+          );
 
         final authPort = _SignedInFakeAuthPort(
           const AuthState.signedIn(

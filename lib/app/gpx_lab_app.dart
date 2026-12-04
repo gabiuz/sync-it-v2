@@ -104,6 +104,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   Future<void>? _initialLoadFuture;
   Future<void> _persistQueue = Future<void>.value();
   Future<void> _prefsWriteQueue = Future<void>.value();
+  bool _historyLoadFailed = false;
   int _sessionSeq = 0;
   int _workbenchInstanceId = 0;
   bool _isInitialized = false;
@@ -123,6 +124,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   bool get _canPersistHistory =>
       !widget.authPort.isHistoryGatingActive || _authState.isSignedIn;
+
+  String? get _historyAccountId =>
+      widget.authPort.isHistoryGatingActive ? _authState.account?.id : null;
 
   @override
   void initState() {
@@ -175,6 +179,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         _authState = nextState;
         if (authPort.isHistoryGatingActive && !nextState.isSignedIn) {
           _recentSessions = const [];
+          _activeSessionId = null;
+        } else if (authPort.isHistoryGatingActive &&
+            nextState.account?.id != previousAccountId) {
           _activeSessionId = null;
         }
       });
@@ -348,6 +355,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _loadRecentSessions() async {
     if (!_canPersistHistory) {
+      _historyLoadFailed = false;
       if (mounted) {
         setState(() => _recentSessions = const []);
       } else {
@@ -355,17 +363,45 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       }
       return;
     }
+    final targetAccountId = _historyAccountId;
     String? raw;
+    var readFailed = false;
     try {
-      raw = await widget.platformIoPort.readRecentSessionsIndex();
+      raw = await widget.platformIoPort.readRecentSessionsIndex(
+        accountId: targetAccountId,
+      );
     } catch (_) {
       raw = null;
+      readFailed = true;
     }
-    if (!mounted || !_canPersistHistory) return;
-    if (raw == null || raw.trim().isEmpty) {
+    if (!mounted ||
+        !_canPersistHistory ||
+        _historyAccountId != targetAccountId) {
+      return;
+    }
+    if (readFailed) {
+      _historyLoadFailed = true;
       setState(() => _recentSessions = const []);
       return;
     }
+    if (raw == null || raw.trim().isEmpty) {
+      _historyLoadFailed = false;
+      setState(() => _recentSessions = const []);
+      return;
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map && decoded is! List) {
+        _historyLoadFailed = true;
+        setState(() => _recentSessions = const []);
+        return;
+      }
+    } catch (_) {
+      _historyLoadFailed = true;
+      setState(() => _recentSessions = const []);
+      return;
+    }
+    _historyLoadFailed = false;
     setState(() {
       _recentSessions = CoreEngine.decodeRecentSessions(raw!);
     });
@@ -373,14 +409,26 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _persistRecentSessions(
     List<RecentSession> nextSessions, {
+    required String? accountId,
     List<RecentSession> pruned = const [],
   }) {
     final encoded = CoreEngine.encodeRecentSessions(nextSessions);
     final prunedIds = [for (final removed in pruned) removed.id];
-    _persistQueue = _persistQueue.then((_) async {
-      await widget.platformIoPort.writeRecentSessionsIndex(encoded);
-      for (final id in prunedIds) {
-        await widget.platformIoPort.deleteRecentSessionFiles(id);
+    _persistQueue = _persistQueue.catchError((Object _) {}).then((_) async {
+      try {
+        await widget.platformIoPort.writeRecentSessionsIndex(
+          encoded,
+          accountId: accountId,
+        );
+        for (final id in prunedIds) {
+          await widget.platformIoPort.deleteRecentSessionFiles(
+            id,
+            accountId: accountId,
+          );
+        }
+      } catch (e) {
+        // Keep queue healthy on transient disk I/O errors so subsequent saves succeed.
+        debugPrint('Recent Sessions persistence failed: ${e.runtimeType}');
       }
     });
     return _persistQueue;
@@ -399,7 +447,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     StitchConfiguration? stitchConfig,
   }) async {
     await _initialLoadFuture;
-    if (!_canPersistHistory) return null;
+    if (!_canPersistHistory || _historyLoadFailed) return null;
+    final targetAccountId = _historyAccountId;
     final now = DateTime.now().toUtc();
     final sessionId = 'session-${now.microsecondsSinceEpoch}-${_sessionSeq++}';
     final refs = <RecentSessionSourceRef>[];
@@ -410,7 +459,15 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         sessionId: sessionId,
         storedFileName: storedName,
         bytes: file.bytes,
+        accountId: targetAccountId,
       );
+      if (!_canPersistHistory || _historyAccountId != targetAccountId) {
+        await widget.platformIoPort.deleteRecentSessionFiles(
+          sessionId,
+          accountId: targetAccountId,
+        );
+        return null;
+      }
       refs.add(
         RecentSessionSourceRef(
           fileName: file.fileName,
@@ -423,6 +480,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       result.activity,
       isImperial: false,
     );
+
+    if (!_canPersistHistory || _historyAccountId != targetAccountId) {
+      await widget.platformIoPort.deleteRecentSessionFiles(
+        sessionId,
+        accountId: targetAccountId,
+      );
+      return null;
+    }
 
     final session = RecentSession(
       id: sessionId,
@@ -453,6 +518,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     }
     await _persistRecentSessions(
       upsertResult.sessions,
+      accountId: targetAccountId,
       pruned: upsertResult.pruned,
     );
     return sessionId;
@@ -471,7 +537,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     if (snapshot.stitchConfig != null) {
       _stitchConfig = snapshot.stitchConfig;
     }
-    if (!_canPersistHistory) return;
+    if (!_canPersistHistory || _historyLoadFailed) return;
+    final targetAccountId = _historyAccountId;
     final sessionId = _activeSessionId;
     if (sessionId == null) return;
     final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
@@ -501,6 +568,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     unawaited(
       _persistRecentSessions(
         upsertResult.sessions,
+        accountId: targetAccountId,
         pruned: upsertResult.pruned,
       ),
     );
@@ -527,7 +595,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         diagnostics: currentResult.diagnostics,
       );
     }
-    if (!_canPersistHistory) return;
+    if (!_canPersistHistory || _historyLoadFailed) return;
+    final targetAccountId = _historyAccountId;
     final sessionId = _activeSessionId;
     if (sessionId == null) return;
     final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
@@ -552,7 +621,12 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             enrichedActivity,
             const ActivityEdit(),
           );
-    if (!mounted) return;
+    if (!mounted ||
+        !_canPersistHistory ||
+        _historyAccountId != targetAccountId ||
+        _activeSessionId != sessionId) {
+      return;
+    }
 
     final displayFileName = existing.sources.isNotEmpty
         ? existing.sources.first.fileName
@@ -562,8 +636,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       sessionId: sessionId,
       storedFileName: storedFileName,
       bytes: fitSnapshot.bytes,
+      accountId: targetAccountId,
     );
-    if (!mounted) return;
+    if (!mounted ||
+        !_canPersistHistory ||
+        _historyAccountId != targetAccountId ||
+        _activeSessionId != sessionId) {
+      return;
+    }
 
     // Preserve full untruncated title & original description in RecentSession.edit
     // because FIT truncates titles to 32 bytes and omits descriptions.
@@ -608,6 +688,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     });
     await _persistRecentSessions(
       upsertResult.sessions,
+      accountId: targetAccountId,
       pruned: upsertResult.pruned,
     );
   }
@@ -624,6 +705,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   }
 
   Future<void> _openRecentSession(RecentSession session) async {
+    final openAccountId = _historyAccountId;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -635,6 +717,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         final bytes = await widget.platformIoPort.readRecentSessionSourceFile(
           sessionId: session.id,
           storedFileName: ref.storedFileName,
+          accountId: openAccountId,
         );
         if (bytes == null) {
           throw ActivityParseException(
@@ -644,8 +727,12 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         pickedFiles.add(PickedSourceFile(fileName: ref.fileName, bytes: bytes));
       }
 
-      final parsedList = await Future.wait(pickedFiles.map(_parsePickedFile));
+      final parsedList = await _parsePickedFilesBounded(pickedFiles);
       if (!mounted) return;
+      if (_historyAccountId != null && _historyAccountId != openAccountId) {
+        setState(() => _isLoading = false);
+        return;
+      }
 
       final ParseResult nextResult;
       final String nextFileName;
@@ -705,7 +792,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         nextFileName = pickedFiles.first.fileName;
       }
 
-      final canPersist = _canPersistHistory;
+      final canPersist =
+          _canPersistHistory &&
+          !_historyLoadFailed &&
+          _historyAccountId == openAccountId;
+      if (_historyAccountId != null && _historyAccountId != openAccountId) {
+        setState(() => _isLoading = false);
+        return;
+      }
       final touched = session.copyWith(updatedAt: DateTime.now().toUtc());
       final upsertResult = canPersist
           ? CoreEngine.upsertRecentSession(_recentSessions, touched)
@@ -716,7 +810,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
           _recentSessions = upsertResult.sessions;
           _activeSessionId = session.id;
         } else {
-          _recentSessions = const [];
+          if (!_canPersistHistory) {
+            _recentSessions = const [];
+          }
           _activeSessionId = null;
         }
         _workbenchInstanceId++;
@@ -734,6 +830,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       if (canPersist && upsertResult != null) {
         await _persistRecentSessions(
           upsertResult.sessions,
+          accountId: openAccountId,
           pruned: upsertResult.pruned,
         );
       }
@@ -747,8 +844,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   }
 
   Future<void> _deleteRecentSession(RecentSession session) async {
+    final targetAccountId = _historyAccountId;
     await _initialLoadFuture;
-    if (!mounted || !_canPersistHistory) return;
+    if (!mounted ||
+        !_canPersistHistory ||
+        _historyAccountId != targetAccountId) {
+      return;
+    }
+    if (!_recentSessions.any((s) => s.id == session.id)) return;
     final remaining = CoreEngine.removeRecentSession(
       _recentSessions,
       session.id,
@@ -759,17 +862,37 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         _activeSessionId = null;
       }
     });
-    await _persistRecentSessions(remaining, pruned: [session]);
+    await _persistRecentSessions(
+      remaining,
+      accountId: targetAccountId,
+      pruned: [session],
+    );
   }
 
   Future<void> _clearHistory() async {
+    final targetAccountId = _historyAccountId;
     await _initialLoadFuture;
-    if (!mounted || !_canPersistHistory) return;
+    if (!mounted ||
+        !_canPersistHistory ||
+        _historyAccountId != targetAccountId) {
+      return;
+    }
+    _historyLoadFailed = false;
     setState(() {
       _recentSessions = const [];
       _activeSessionId = null;
     });
-    await widget.platformIoPort.clearAllRecentSessionFiles();
+    _persistQueue = _persistQueue.catchError((Object _) {}).then((_) async {
+      try {
+        await widget.platformIoPort.clearAllRecentSessionFiles(
+          accountId: targetAccountId,
+        );
+      } catch (e) {
+        // Keep queue healthy on transient cleanup errors.
+        debugPrint('Recent Sessions clear failed: ${e.runtimeType}');
+      }
+    });
+    await _persistQueue;
   }
 
   void _resetToStartWithError(
@@ -856,7 +979,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         return;
       }
 
-      final parsedList = await Future.wait(batch.files.map(_parsePickedFile));
+      final parsedList = await _parsePickedFilesBounded(batch.files);
       if (!mounted) return;
       final entries = [
         for (var i = 0; i < batch.files.length; i++)
@@ -960,6 +1083,32 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         );
       },
     );
+  }
+
+  static const int _maxConcurrentParseIsolates = 4;
+
+  Future<List<ParseResult>> _parsePickedFilesBounded(
+    List<PickedSourceFile> files,
+  ) async {
+    if (files.isEmpty) return const [];
+    final results = List<ParseResult?>.filled(files.length, null);
+    var nextIndex = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        final index = nextIndex++;
+        if (index >= files.length) return;
+        results[index] = await _parsePickedFile(files[index]);
+      }
+    }
+
+    final workerCount = files.length < _maxConcurrentParseIsolates
+        ? files.length
+        : _maxConcurrentParseIsolates;
+    await Future.wait([
+      for (var i = 0; i < workerCount; i++) worker(),
+    ]);
+    return [for (final r in results) r!];
   }
 
   Future<ParseResult> _parsePickedFile(PickedSourceFile picked) {
@@ -1151,7 +1300,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         _validateIncomingFile(file);
       }
 
-      final parsedList = await Future.wait(pickedList.map(_parsePickedFile));
+      final parsedList = await _parsePickedFilesBounded(pickedList);
       return [
         for (var i = 0; i < pickedList.length; i++)
           (file: pickedList[i], parsed: parsedList[i]),

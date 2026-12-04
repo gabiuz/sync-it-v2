@@ -16,7 +16,7 @@ This is an example of a mutation with an optional field:
 
 ```dart
 await DefaultConnector.instance.UpsertCurrentUser({ ... })
-.email(...)
+.displayName(...)
 .execute();
 ```
 
