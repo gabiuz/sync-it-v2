@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/core_engine.dart';
 import 'activity_formatters.dart';
+import 'gpx_lab_assets.dart';
 import 'gpx_lab_brand_header.dart';
 import 'gpx_lab_theme.dart';
 import 'quick_guide_sheet.dart';
@@ -142,7 +143,6 @@ class _StartScreenState extends State<StartScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final hasSessions = widget.recentSessions.isNotEmpty;
 
     return Stack(
@@ -153,10 +153,9 @@ class _StartScreenState extends State<StartScreen>
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.route_rounded,
-                  color: colors.primary,
-                  size: 24,
+                const GpxLabLogoMark(
+                  key: Key('app-bar-brand-logo'),
+                  size: 28,
                 ),
                 const SizedBox(width: 8),
                 Text(

@@ -209,13 +209,15 @@ void main() {
 
       // Top bar has GPX Lab branding and Settings, but no Clear History when empty.
       expect(find.text('GPX Lab'), findsOneWidget);
+      expect(find.byKey(const Key('app-bar-brand-logo')), findsOneWidget);
       expect(find.byKey(const Key('settings-button')), findsOneWidget);
       expect(find.byKey(const Key('clear-history-button')), findsNothing);
 
-      // Empty hero state is logo/persona ready and does not show three stacked buttons.
+      // Empty hero state renders the mascot-first brand logo and does not show three stacked buttons.
       expect(find.byType(GpxLabBrandHeader), findsOneWidget);
       expect(find.byKey(const Key('brand-logo-slot')), findsOneWidget);
-      expect(find.byKey(const Key('brand-persona-slot')), findsOneWidget);
+      expect(find.byKey(const Key('brand-logo-mark')), findsOneWidget);
+      expect(find.byKey(const Key('brand-persona-slot')), findsNothing);
       expect(find.textContaining('No recent activities yet'), findsOneWidget);
       expect(find.byKey(const Key('import-source-button')), findsNothing);
       expect(find.byKey(const Key('blend-channels-button')), findsNothing);
