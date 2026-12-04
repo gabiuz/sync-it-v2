@@ -912,5 +912,90 @@ void main() {
         expect(port.writeRecentSessionsIndexCalls, writesBeforeResolve);
       },
     );
+
+    testWidgets(
+      'Startup race: incomingSourceBatches while readAppPreferences is pending keeps WorkbenchScreen visible without marking onboardingCompleted',
+      (tester) async {
+        final readPrefsCompleter = Completer<String?>();
+        final batchController = StreamController<IncomingSourceBatch>();
+        addTearDown(batchController.close);
+
+        final port = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+          readPrefsCompleter: readPrefsCompleter,
+          incomingBatchController: batchController,
+        );
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+        await tester.pump();
+
+        expect(find.byKey(const Key('app-loading-frame')), findsOneWidget);
+
+        batchController.add(
+          IncomingSourceBatch(
+            files: [
+              PickedSourceFile(
+                fileName: 'startup_race.gpx',
+                bytes: _utf8(_sampleGpx),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 150)),
+        );
+        await tester.pump();
+
+        readPrefsCompleter.complete(null);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('onboarding-screen')), findsNothing);
+        expect(find.text('Overview'), findsOneWidget);
+        expect(find.text('Morning Canal Run'), findsWidgets);
+        expect(
+          CoreEngine.decodeAppPreferences(
+            port.appPreferencesJson,
+          ).onboardingCompleted,
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'Signed-in account card falls back to Signed in when displayName and email are empty or whitespace',
+      (tester) async {
+        final port = _OnboardingFlowFakePort(
+          availability: HealthPlatformAvailability.unavailable,
+        );
+        final authPort = _SignedInFakeAuthPort(
+          const AuthState.signedIn(
+            AuthAccount(
+              id: 'u-blank',
+              displayName: '   ',
+              email: '   ',
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: port, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding-next-button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('onboarding-account-status')),
+            matching: find.text('Signed in'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

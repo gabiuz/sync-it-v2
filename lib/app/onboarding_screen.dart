@@ -619,8 +619,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             icon: Icons.verified_user_rounded,
             accentColor: brand.routeStart,
             title: (account.displayName?.trim().isNotEmpty ?? false)
-                ? account.displayName!
-                : (account.email ?? 'Signed in'),
+                ? account.displayName!.trim()
+                : ((account.email?.trim().isNotEmpty ?? false)
+                    ? account.email!.trim()
+                    : 'Signed in'),
             message: (account.displayName?.trim().isNotEmpty ?? false) &&
                     (account.email?.trim().isNotEmpty ?? false)
                 ? '${account.email!} · Persistent Activity History enabled.'

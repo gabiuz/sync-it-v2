@@ -52,6 +52,10 @@ class AuthSignInResult {
 abstract interface class AuthPort {
   AuthState get currentState;
 
+  /// Broadcasts authentication state transitions.
+  ///
+  /// Implementations must emit every sign-in, sign-out, and account-change
+  /// transition so shell state stays synchronized with [currentState].
   Stream<AuthState> get authStateChanges;
 
   /// Whether account gating is currently enforced for cloud/history features.

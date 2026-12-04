@@ -106,6 +106,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   int _sessionSeq = 0;
   int _workbenchInstanceId = 0;
   bool _isInitialized = false;
+  bool _incomingBatchHandled = false;
   bool _showOnboarding = false;
   bool _isReplayingOnboarding = false;
   bool _includeHealthStep = false;
@@ -168,6 +169,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     _authSub = authPort.authStateChanges.listen((nextState) {
       if (!mounted) return;
       final wasSignedIn = _authState.isSignedIn;
+      final previousAccountId = _authState.account?.id;
       setState(() {
         _authState = nextState;
         if (authPort.isHistoryGatingActive && !nextState.isSignedIn) {
@@ -177,7 +179,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       });
       if (authPort.isHistoryGatingActive &&
           nextState.isSignedIn &&
-          !wasSignedIn) {
+          (!wasSignedIn || nextState.account?.id != previousAccountId)) {
         _initialLoadFuture = _loadRecentSessions();
       }
     }, onError: (_) {});
@@ -235,7 +237,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         return;
       }
 
-      if (!prefs.onboardingCompleted) {
+      if (!prefs.onboardingCompleted &&
+          !_incomingBatchHandled &&
+          _parseResult == null &&
+          _errorMessage == null &&
+          !_isLoading) {
         final includeHealth = await _checkHealthStepAvailable();
         if (!mounted) return;
         setState(() {
@@ -305,10 +311,25 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     if (shouldPersistCompletion) {
       _onboardingCompleted = true;
     }
+    final latestAuthState = widget.authPort.currentState;
+    final wasAbleToPersistHistory = _canPersistHistory;
+    final accountChanged =
+        latestAuthState.account?.id != _authState.account?.id;
+    final shouldReconcileAuth =
+        latestAuthState.isSignedIn &&
+        (!_authState.isSignedIn || accountChanged);
     setState(() {
+      if (shouldReconcileAuth) {
+        _authState = latestAuthState;
+      }
       _showOnboarding = false;
       _isReplayingOnboarding = false;
     });
+    if (shouldReconcileAuth &&
+        ((!wasAbleToPersistHistory && _canPersistHistory) ||
+            (widget.authPort.isHistoryGatingActive && accountChanged))) {
+      _initialLoadFuture = _loadRecentSessions();
+    }
     if (shouldPersistCompletion) {
       await _persistPreferences(onboardingCompleted: true);
     }
@@ -726,6 +747,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _deleteRecentSession(RecentSession session) async {
     await _initialLoadFuture;
+    if (!mounted || !_canPersistHistory) return;
     final remaining = CoreEngine.removeRecentSession(
       _recentSessions,
       session.id,
@@ -741,6 +763,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _clearHistory() async {
     await _initialLoadFuture;
+    if (!mounted || !_canPersistHistory) return;
     setState(() {
       _recentSessions = const [];
       _activeSessionId = null;
@@ -748,7 +771,13 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     await widget.platformIoPort.clearAllRecentSessionFiles();
   }
 
-  void _resetToStartWithError(String message) {
+  void _resetToStartWithError(
+    String message, {
+    bool fromIncomingBatch = false,
+  }) {
+    if (fromIncomingBatch) {
+      _incomingBatchHandled = true;
+    }
     setState(() {
       _parseResult = null;
       _sourceFileName = null;
@@ -782,8 +811,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
   Future<void> _handleIncomingBatch(IncomingSourceBatch batch) async {
     if (!mounted || batch.isEmpty) return;
+    _incomingBatchHandled = true;
     if (batch.errors.isNotEmpty) {
-      _resetToStartWithError(batch.errors.first);
+      _resetToStartWithError(batch.errors.first, fromIncomingBatch: true);
       return;
     }
 
@@ -854,10 +884,13 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       }
     } on ActivityParseException catch (e) {
       if (!mounted) return;
-      _resetToStartWithError(e.message);
+      _resetToStartWithError(e.message, fromIncomingBatch: true);
     } catch (e) {
       if (!mounted) return;
-      _resetToStartWithError('Failed to open shared Source File: $e');
+      _resetToStartWithError(
+        'Failed to open shared Source File: $e',
+        fromIncomingBatch: true,
+      );
     }
   }
 
