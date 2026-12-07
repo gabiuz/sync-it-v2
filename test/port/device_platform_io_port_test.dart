@@ -334,6 +334,59 @@ void main() {
         );
       },
     );
+
+    test(
+      'pickMultipleSourceFiles rejects batches exceeding maxBatchSourceBytes',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        const size40Mb = 40 * 1024 * 1024;
+        recordingPlatform.multiResult = [
+          _FakePlatformFile(
+            name: 'part_1.gpx',
+            bytes: Uint8List(size40Mb),
+          ),
+          _FakePlatformFile(
+            name: 'part_2.gpx',
+            bytes: Uint8List(size40Mb),
+          ),
+          _FakePlatformFile(
+            name: 'part_3.gpx',
+            bytes: Uint8List(size40Mb),
+          ),
+        ];
+
+        const port = DevicePlatformIoPort();
+        await expectLater(
+          port.pickMultipleSourceFiles(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('100 MB'),
+            ),
+          ),
+        );
+        expect(DevicePlatformIoPort.maxBatchSourceBytes, 100 * 1024 * 1024);
+      },
+    );
+  });
+
+  group('DevicePlatformIoPort.sanitizeExportFileName', () {
+    test('strips directory traversal and path separators to a single safe segment', () {
+      final sanitized = DevicePlatformIoPort.sanitizeExportFileName(
+        '../../evil/dir\\track.gpx',
+      );
+      expect(sanitized, 'track.gpx');
+      expect(sanitized.contains('/'), isFalse);
+      expect(sanitized.contains('\\'), isFalse);
+      expect(sanitized.contains('..'), isFalse);
+    });
+
+    test('falls back to export.gpx for traversal-only or empty names', () {
+      expect(DevicePlatformIoPort.sanitizeExportFileName('../..'), 'export.gpx');
+      expect(DevicePlatformIoPort.sanitizeExportFileName('...'), 'export.gpx');
+      expect(DevicePlatformIoPort.sanitizeExportFileName(''), 'export.gpx');
+    });
   });
 
   group('DevicePlatformIoPort Health channel timeouts', () {
@@ -375,6 +428,31 @@ void main() {
         throwsA(isA<TimeoutException>()),
       );
     });
+
+    test('requestHealthPermissions returns denied on timeout', () async {
+      const port = DevicePlatformIoPort(
+        healthPermissionTimeout: Duration(milliseconds: 25),
+      );
+      final sw = Stopwatch()..start();
+      final status = await port.requestHealthPermissions();
+      sw.stop();
+      expect(status, HealthPermissionStatus.denied);
+      expect(sw.elapsed, lessThan(const Duration(seconds: 1)));
+    });
+
+    test(
+      'requestHealthBiometricsPermissions returns denied on timeout',
+      () async {
+        const port = DevicePlatformIoPort(
+          healthPermissionTimeout: Duration(milliseconds: 25),
+        );
+        final sw = Stopwatch()..start();
+        final status = await port.requestHealthBiometricsPermissions();
+        sw.stop();
+        expect(status, HealthPermissionStatus.denied);
+        expect(sw.elapsed, lessThan(const Duration(seconds: 1)));
+      },
+    );
   });
 
   group('DevicePlatformIoPort MethodChannel payload decoding', () {
@@ -415,6 +493,55 @@ void main() {
       expect(batch.files.single.bytes, bytes);
       expect(batch.errors, ['Bad file']);
     });
+
+    test(
+      'consumeInitialIncomingSources drops incoming files exceeding maxMultiPickFiles',
+      () async {
+        final bytes = Uint8List.fromList(utf8.encode('<gpx/>'));
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(incomingChannel, (call) async {
+          return <String, Object?>{
+            'files': List.generate(
+              DevicePlatformIoPort.maxMultiPickFiles + 3,
+              (i) => <String, Object?>{'fileName': 'run_$i.gpx', 'bytes': bytes},
+            ),
+            'errors': const <String>[],
+          };
+        });
+
+        const port = DevicePlatformIoPort();
+        final batch = await port.consumeInitialIncomingSources();
+        expect(batch, isNotNull);
+        expect(batch!.files, hasLength(DevicePlatformIoPort.maxMultiPickFiles));
+        expect(batch.errors, isNotEmpty);
+        expect(batch.errors.single, contains('3'));
+      },
+    );
+
+    test(
+      'consumeInitialIncomingSources drops incoming files exceeding maxBatchSourceBytes',
+      () async {
+        final chunk40Mb = Uint8List(40 * 1024 * 1024);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(incomingChannel, (call) async {
+          return <String, Object?>{
+            'files': [
+              <String, Object?>{'fileName': 'a.gpx', 'bytes': chunk40Mb},
+              <String, Object?>{'fileName': 'b.gpx', 'bytes': chunk40Mb},
+              <String, Object?>{'fileName': 'c.gpx', 'bytes': chunk40Mb},
+            ],
+            'errors': const <String>[],
+          };
+        });
+
+        const port = DevicePlatformIoPort();
+        final batch = await port.consumeInitialIncomingSources();
+        expect(batch, isNotNull);
+        expect(batch!.files, hasLength(2));
+        expect(batch.errors, isNotEmpty);
+        expect(batch.errors.single, contains('1'));
+      },
+    );
 
     test('listRecentHealthWorkouts and readHealthBiometrics decode channel payloads and propagate errors', () async {
       final t1 = DateTime.utc(2026, 11, 20, 6, 0).millisecondsSinceEpoch;
@@ -686,6 +813,38 @@ void main() {
         );
       },
     );
+
+    test(
+      'concurrent writeAppPreferences calls succeed with valid JSON and no leftover .tmp files',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        await Future.wait(
+          List.generate(10, (i) {
+            final prefs = AppPreferences(
+              unitSystem: i.isEven ? UnitSystem.metric : UnitSystem.imperial,
+              themeMode: i.isEven ? AppThemeMode.light : AppThemeMode.dark,
+              onboardingCompleted: i % 3 == 0,
+            );
+            return port.writeAppPreferences(
+              CoreEngine.encodeAppPreferences(prefs),
+            );
+          }),
+        );
+
+        final raw = await port.readAppPreferences();
+        expect(raw, isNotNull);
+        final decoded = jsonDecode(raw!);
+        expect(decoded, isA<Map<String, dynamic>>());
+
+        final leftoverTmpFiles = tempDir
+            .listSync()
+            .where((entity) => entity.path.endsWith('.tmp'))
+            .toList();
+        expect(leftoverTmpFiles, isEmpty);
+      },
+    );
   });
 
   group('DevicePlatformIoPort account-scoped Recent Sessions isolation', () {
@@ -828,6 +987,50 @@ void main() {
           throwsA(isA<FileSystemException>()),
         );
       },
+    );
+
+    test(
+      'deleteRecentSessionFiles and clearAllRecentSessionFiles succeed when target does not exist',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        await port.deleteRecentSessionFiles('missing-session');
+        await port.clearAllRecentSessionFiles();
+        await port.clearAllRecentSessionFiles(accountId: 'missing-account');
+      },
+    );
+
+    test(
+      'deleteRecentSessionFiles and clearAllRecentSessionFiles propagate FileSystemException on non-missing failure',
+      () async {
+        final port = DevicePlatformIoPort(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        await port.writeRecentSessionSourceFile(
+          sessionId: 'sess-locked',
+          storedFileName: '0_run.gpx',
+          bytes: Uint8List.fromList(utf8.encode('<gpx/>')),
+        );
+        final recentRoot = Directory(
+          '${tempDir.path}${Platform.pathSeparator}recent_sessions',
+        );
+        final chmodLock = Process.runSync('chmod', ['555', recentRoot.path]);
+        expect(chmodLock.exitCode, 0);
+        addTearDown(() {
+          Process.runSync('chmod', ['755', recentRoot.path]);
+        });
+
+        await expectLater(
+          port.deleteRecentSessionFiles('sess-locked'),
+          throwsA(isA<FileSystemException>()),
+        );
+        await expectLater(
+          port.clearAllRecentSessionFiles(),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+      skip: Platform.isWindows,
     );
 
     test(
