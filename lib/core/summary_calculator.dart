@@ -1325,7 +1325,9 @@ class SummaryCalculator {
             ExportWarning(
               code: ExportWarningCode.gpxDropsCumulativeDistance,
               message: edit.distanceOverrideMeters != null
-                  ? 'GPX 1.1 cannot carry cumulative distance. Your Distance Override will be dropped on GPX export—choose FIT or TCX to preserve it.'
+                  ? (edit.hasActivePaceOverride
+                        ? 'GPX 1.1 cannot carry cumulative distance. Your Distance Override will be dropped on GPX export, which will also skew your Pace Override on platforms that recalculate distance from GPS. Choose FIT or TCX to preserve both.'
+                        : 'GPX 1.1 cannot carry cumulative distance. Your Distance Override will be dropped on GPX export—choose FIT or TCX to preserve it.')
                   : 'GPX 1.1 drops cumulative distance; target platforms recalculate distance from raw GPS points (Strava Tax).',
             ),
           );
@@ -1364,7 +1366,9 @@ class SummaryCalculator {
             ExportWarning(
               code: ExportWarningCode.kmlDropsCumulativeDistance,
               message: edit.distanceOverrideMeters != null
-                  ? 'KML cannot carry cumulative distance. Your Distance Override will be dropped on KML export—choose FIT or TCX to preserve it.'
+                  ? (edit.hasActivePaceOverride
+                        ? 'KML cannot carry cumulative distance. Your Distance Override will be dropped on KML export, which will also skew your Pace Override on platforms that recalculate distance from GPS. Choose FIT or TCX to preserve both.'
+                        : 'KML cannot carry cumulative distance. Your Distance Override will be dropped on KML export—choose FIT or TCX to preserve it.')
                   : 'KML drops cumulative distance; target platforms recalculate distance from raw GPS points.',
             ),
           );

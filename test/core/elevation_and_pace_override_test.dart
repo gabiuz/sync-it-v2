@@ -1182,4 +1182,329 @@ void main() {
       },
     );
   });
+
+  group(
+    'Export round-trips, display geometry, export warnings, and RecentSession persistence',
+    () {
+      RecentSession makeSessionWithEdit({
+        required Duration duration,
+        required ActivityEdit edit,
+      }) {
+        return RecentSession(
+          id: 'sess-override',
+          mode: RecentSessionMode.single,
+          sources: const [
+            RecentSessionSourceRef(
+              fileName: 'loop.fit',
+              storedFileName: '0_loop.fit',
+            ),
+          ],
+          title: 'Loop Run',
+          sportType: SportType.running,
+          activityStartTime: t0,
+          distanceMeters: 1000.0,
+          duration: duration,
+          createdAt: t0,
+          updatedAt: t0.add(const Duration(minutes: 15)),
+          status: RecentSessionStatus.edited,
+          edit: edit,
+        );
+      }
+
+      const legacyRecentSessionJson = '''
+{
+  "version": 1,
+  "sessions": [
+    {
+      "id": "legacy-1",
+      "mode": "single",
+      "sources": [
+        {
+          "fileName": "legacy.gpx",
+          "storedFileName": "0_legacy.gpx"
+        }
+      ],
+      "title": "Legacy Run",
+      "sportType": "running",
+      "activityStartTime": "2026-12-07T06:00:00.000Z",
+      "distanceMeters": 5000.0,
+      "durationMs": 1500000,
+      "createdAt": "2026-12-07T06:30:00.000Z",
+      "updatedAt": "2026-12-07T06:35:00.000Z",
+      "status": "edited",
+      "lastExportFormat": "fit",
+      "edit": {
+        "title": "Legacy Run",
+        "description": null,
+        "sportType": "running",
+        "distanceOverrideMeters": 5100.0,
+        "caloriesOverride": 400,
+        "clearCalories": false,
+        "deviceInfoOverride": null,
+        "clearDeviceInfo": false,
+        "strippedChannels": ["heartRate"]
+      }
+    }
+  ]
+}
+''';
+
+      test(
+        'analyzeExportWarnings notes skewed pace on GPX and KML when Distance Override and Pace Override are both active',
+        () {
+          final richActivity = buildLoopActivity();
+          const pairedEdit = ActivityEdit(
+            distanceOverrideMeters: 5000.0,
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.overall,
+              overallPaceSecondsPerKm: 300.0,
+            ),
+          );
+          final gpxWarning = CoreEngine.analyzeExportWarnings(
+            richActivity,
+            pairedEdit,
+            ExportFormat.gpx,
+          ).firstWhere(
+            (w) => w.code == ExportWarningCode.gpxDropsCumulativeDistance,
+          );
+          expect(gpxWarning.message.toLowerCase(), contains('pace'));
+          expect(gpxWarning.message, contains('Distance Override'));
+
+          final kmlWarning = CoreEngine.analyzeExportWarnings(
+            richActivity,
+            pairedEdit,
+            ExportFormat.kml,
+          ).firstWhere(
+            (w) => w.code == ExportWarningCode.kmlDropsCumulativeDistance,
+          );
+          expect(kmlWarning.message.toLowerCase(), contains('pace'));
+          expect(kmlWarning.message, contains('Distance Override'));
+
+          // Without Pace Override, existing Distance Override warning stays clean without claiming Pace Override is active
+          final distOnlyGpx = CoreEngine.analyzeExportWarnings(
+            richActivity,
+            const ActivityEdit(distanceOverrideMeters: 5000.0),
+            ExportFormat.gpx,
+          ).firstWhere(
+            (w) => w.code == ExportWarningCode.gpxDropsCumulativeDistance,
+          );
+          expect(distOnlyGpx.message, isNot(contains('Pace Override')));
+        },
+      );
+
+      test(
+        'FIT, TCX, GPX, and KML export and re-parse preserve Elevation Override and Pace Override',
+        () {
+          final richActivity = buildLoopActivity();
+          const edit = ActivityEdit(
+            distanceOverrideMeters: 2000.0,
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.overall,
+              overallPaceSecondsPerKm: 300.0,
+            ),
+            elevationGainOverrideMeters: 120.0,
+            elevationOffsetMeters: 15.0,
+          );
+
+          final fitParsed = CoreEngine.parseFit(
+            CoreEngine.exportFit(richActivity, edit).bytes,
+          );
+          expect(fitParsed.summary.duration.inSeconds, closeTo(600, 1));
+          expect(fitParsed.summary.elevationGainMeters, closeTo(120.0, 1.0));
+          expect(
+            fitParsed.activity.trackpoints.first.elevationMeters,
+            closeTo(115.0, 0.5),
+          );
+          expect(
+            fitParsed.activity.laps.last.endTime
+                .difference(fitParsed.activity.laps.first.startTime)
+                .inSeconds,
+            closeTo(600, 1),
+          );
+
+          final tcxParsed = CoreEngine.parseTcx(
+            CoreEngine.exportTcx(richActivity, edit).bytes,
+          );
+          expect(tcxParsed.summary.duration.inSeconds, closeTo(600, 1));
+          expect(tcxParsed.summary.elevationGainMeters, closeTo(120.0, 0.5));
+          expect(
+            tcxParsed.activity.trackpoints.first.elevationMeters,
+            closeTo(115.0, 0.2),
+          );
+
+          final gpxParsed = CoreEngine.parseGpx(
+            CoreEngine.exportGpx(richActivity, edit).bytes,
+          );
+          expect(gpxParsed.summary.duration.inSeconds, closeTo(600, 1));
+          expect(gpxParsed.summary.elevationGainMeters, closeTo(120.0, 0.5));
+
+          final kmlParsed = CoreEngine.parseKml(
+            CoreEngine.exportKml(richActivity, edit).bytes,
+          );
+          expect(kmlParsed.summary.duration.inSeconds, closeTo(600, 1));
+          expect(kmlParsed.summary.elevationGainMeters, closeTo(120.0, 0.5));
+        },
+      );
+
+      test(
+        'buildDisplayGeometry reflects updated elevationSeries and paceSeries after overrides',
+        () {
+          final richActivity = buildLoopActivity();
+          final edited = CoreEngine.applyEdits(
+            richActivity,
+            const ActivityEdit(
+              paceOverride: PaceOverride(
+                mode: PaceOverrideMode.overall,
+                overallPaceSecondsPerKm: 240.0,
+              ),
+              elevationGainOverrideMeters: 150.0,
+              elevationOffsetMeters: 25.0,
+            ),
+          );
+          final geometry = CoreEngine.buildDisplayGeometry(edited);
+          expect(geometry.elevationSeries.first.value, closeTo(125.0, 0.1));
+          expect(geometry.paceSeries, isNotEmpty);
+          expect(geometry.paceSeries.first.value, closeTo(240.0, 5.0));
+        },
+      );
+
+      test(
+        'RecentSessionStore round-trips Elevation Override and Pace Override (including splitLengthMeters) and decodes legacy JSON cleanly',
+        () {
+          final session = makeSessionWithEdit(
+            duration: const Duration(minutes: 10),
+            edit: const ActivityEdit(
+              elevationGainOverrideMeters: 0.0,
+              elevationOffsetMeters: -25.5,
+              paceOverride: PaceOverride(
+                mode: PaceOverrideMode.perSplit,
+                overallPaceSecondsPerKm: 300.0,
+                splitPacesSecondsPerKm: {1: 285.0, 3: 310.0},
+                splitLengthMeters: PaceOverride.imperialSplitLengthMeters,
+              ),
+            ),
+          );
+          final decoded = CoreEngine.decodeRecentSessions(
+            CoreEngine.encodeRecentSessions([session]),
+          ).single;
+          expect(decoded.edit.elevationGainOverrideMeters, 0.0);
+          expect(decoded.edit.elevationOffsetMeters, -25.5);
+          expect(decoded.edit.paceOverride?.mode, PaceOverrideMode.perSplit);
+          expect(
+            decoded.edit.paceOverride?.splitPacesSecondsPerKm,
+            {1: 285.0, 3: 310.0},
+          );
+          expect(
+            decoded.edit.paceOverride?.splitLengthMeters,
+            PaceOverride.imperialSplitLengthMeters,
+          );
+
+          // Legacy JSON without new keys still decodes with null elevation/pace overrides
+          final legacyDecoded =
+              CoreEngine.decodeRecentSessions(legacyRecentSessionJson).single;
+          expect(legacyDecoded.edit.elevationGainOverrideMeters, isNull);
+          expect(legacyDecoded.edit.elevationOffsetMeters, isNull);
+          expect(legacyDecoded.edit.paceOverride, isNull);
+          expect(legacyDecoded.edit.distanceOverrideMeters, 5100.0);
+          expect(
+            legacyDecoded.edit.strippedChannels,
+            {StrippableChannel.heartRate},
+          );
+        },
+      );
+
+      test(
+        'RecentSessionStore persists overall PaceOverride and defensively drops invalid or inactive override fields in JSON',
+        () {
+          final overallSession = makeSessionWithEdit(
+            duration: const Duration(minutes: 10),
+            edit: const ActivityEdit(
+              paceOverride: PaceOverride(
+                mode: PaceOverrideMode.overall,
+                overallPaceSecondsPerKm: 285.0,
+              ),
+            ),
+          );
+          final overallDecoded = CoreEngine.decodeRecentSessions(
+            CoreEngine.encodeRecentSessions([overallSession]),
+          ).single;
+          expect(overallDecoded.edit.paceOverride?.mode, PaceOverrideMode.overall);
+          expect(
+            overallDecoded.edit.paceOverride?.overallPaceSecondsPerKm,
+            285.0,
+          );
+          expect(
+            overallDecoded.edit.paceOverride?.splitLengthMeters,
+            PaceOverride.metricSplitLengthMeters,
+          );
+
+          // Inactive PaceOverride is omitted on encode; negative/non-positive/malformed JSON values are dropped on decode.
+          final inactiveSession = makeSessionWithEdit(
+            duration: const Duration(minutes: 10),
+            edit: const ActivityEdit(
+              paceOverride: PaceOverride(
+                mode: PaceOverrideMode.perSplit,
+                splitPacesSecondsPerKm: {},
+              ),
+            ),
+          );
+          final encodedInactive =
+              CoreEngine.encodeRecentSessions([inactiveSession]);
+          expect(encodedInactive, isNot(contains('"paceOverride"')));
+          expect(
+            CoreEngine.decodeRecentSessions(encodedInactive)
+                .single
+                .edit
+                .paceOverride,
+            isNull,
+          );
+
+          const malformedOverrideJson = '''
+{
+  "version": 1,
+  "sessions": [
+    {
+      "id": "malformed-overrides",
+      "mode": "single",
+      "sources": [{"fileName": "a.gpx", "storedFileName": "0_a.gpx"}],
+      "title": "Malformed",
+      "sportType": "running",
+      "activityStartTime": "2026-12-07T06:00:00.000Z",
+      "distanceMeters": 1000.0,
+      "durationMs": 300000,
+      "createdAt": "2026-12-07T06:00:00.000Z",
+      "updatedAt": "2026-12-07T06:05:00.000Z",
+      "status": "edited",
+      "edit": {
+        "elevationGainOverrideMeters": -5.0,
+        "elevationOffsetMeters": "bad",
+        "paceOverride": {
+          "mode": "perSplit",
+          "overallPaceSecondsPerKm": -10,
+          "splitPacesSecondsPerKm": {"0": 300.0, "abc": 300.0, "2": -20.0, "3": 295.0},
+          "splitLengthMeters": 0
+        }
+      }
+    }
+  ]
+}
+''';
+          final sanitized =
+              CoreEngine.decodeRecentSessions(malformedOverrideJson).single;
+          expect(sanitized.edit.elevationGainOverrideMeters, isNull);
+          expect(sanitized.edit.elevationOffsetMeters, isNull);
+          expect(sanitized.edit.paceOverride?.mode, PaceOverrideMode.perSplit);
+          expect(sanitized.edit.paceOverride?.overallPaceSecondsPerKm, isNull);
+          expect(
+            sanitized.edit.paceOverride?.splitPacesSecondsPerKm,
+            {3: 295.0},
+          );
+          expect(
+            sanitized.edit.paceOverride?.splitLengthMeters,
+            PaceOverride.metricSplitLengthMeters,
+          );
+        },
+      );
+    },
+  );
 }
