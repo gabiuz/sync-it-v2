@@ -68,6 +68,7 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var permissionRequestInFlight: Boolean = false
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionSet: Set<String> = REQUIRED_PERMISSIONS
     private var pendingRequireAllPermissions: Boolean = true
@@ -82,6 +83,7 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
             val expected = pendingPermissionSet
             val requireAll = pendingRequireAllPermissions
             pendingPermissionResult = null
+            permissionRequestInFlight = false
             if (result != null) {
                 val satisfied = if (requireAll) {
                     granted.containsAll(expected)
@@ -123,6 +125,10 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
     }
 
     fun dispose() {
+        val pending = pendingPermissionResult
+        pendingPermissionResult = null
+        permissionRequestInFlight = false
+        pending?.success("denied")
         pendingRouteDeferred?.complete(null)
         pendingRouteDeferred = null
         scope.cancel()
@@ -209,11 +215,24 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
         permissions: Set<String>,
         requireAll: Boolean,
     ) {
+        if (permissionRequestInFlight) {
+            result.error(
+                "PERMISSION_IN_PROGRESS",
+                "A Health Connect permission request is already in progress.",
+                null,
+            )
+            return
+        }
         val status = HealthConnectClient.getSdkStatus(activity, PROVIDER_PACKAGE)
         if (status != HealthConnectClient.SDK_AVAILABLE) {
             result.success("unavailable")
             return
         }
+
+        permissionRequestInFlight = true
+        pendingPermissionResult = result
+        pendingPermissionSet = permissions
+        pendingRequireAllPermissions = requireAll
 
         val client = HealthConnectClient.getOrCreate(activity)
         scope.launch {
@@ -229,19 +248,37 @@ class HealthConnectBridge(private val activity: FlutterFragmentActivity) {
                     granted.any { it in permissions }
                 }
                 if (satisfied) {
-                    result.success("granted")
+                    val pending = pendingPermissionResult
+                    pendingPermissionResult = null
+                    permissionRequestInFlight = false
+                    pending?.success("granted")
                     return@launch
                 }
-                pendingPermissionResult = result
-                pendingPermissionSet = permissions
-                pendingRequireAllPermissions = requireAll
+                if (pendingPermissionResult == null) {
+                    permissionRequestInFlight = false
+                    return@launch
+                }
                 permissionLauncher.launch(permissions)
             } catch (_: TimeoutCancellationException) {
-                result.error("HEALTH_TIMEOUT", "Checking Health Connect permissions timed out.", null)
+                val pending = pendingPermissionResult
+                pendingPermissionResult = null
+                permissionRequestInFlight = false
+                pending?.error(
+                    "HEALTH_TIMEOUT",
+                    "Checking Health Connect permissions timed out.",
+                    null,
+                )
             } catch (e: CancellationException) {
+                val pending = pendingPermissionResult
+                pendingPermissionResult = null
+                permissionRequestInFlight = false
+                pending?.success("denied")
                 throw e
             } catch (e: Exception) {
-                result.error("HEALTH_PERMISSION_ERROR", e.message, null)
+                val pending = pendingPermissionResult
+                pendingPermissionResult = null
+                permissionRequestInFlight = false
+                pending?.error("HEALTH_PERMISSION_ERROR", e.message, null)
             }
         }
     }
