@@ -51,7 +51,9 @@ class _AccountSectionState extends State<AccountSection> {
       _errorMessage = null;
     });
     try {
-      final result = await widget.authPort.signIn();
+      final result = await widget.authPort.signIn().timeout(
+        const Duration(seconds: 35),
+      );
       if (!mounted) return;
       if (result.outcome == AuthSignInOutcome.failed ||
           result.outcome == AuthSignInOutcome.unavailable) {
@@ -77,7 +79,7 @@ class _AccountSectionState extends State<AccountSection> {
       _errorMessage = null;
     });
     try {
-      await widget.authPort.signOut();
+      await widget.authPort.signOut().timeout(const Duration(seconds: 35));
     } catch (e) {
       if (mounted) {
         setState(() => _errorMessage = 'Sign-out failed: $e');

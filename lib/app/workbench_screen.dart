@@ -7,7 +7,9 @@ import '../port/auth_port.dart';
 import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
 import 'channel_charts_section.dart';
+import 'elevation_override_card.dart';
 import 'lap_table_card.dart';
+import 'pace_override_card.dart';
 import 'quick_guide_sheet.dart';
 import 'route_map_card.dart';
 import 'settings_sheet.dart';
@@ -56,6 +58,13 @@ class WorkbenchScreen extends StatefulWidget {
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
     this.onReplayOnboarding,
+    this.isolateTimeout = const Duration(seconds: 30),
+    this.exportTimeout = const Duration(seconds: 30),
+    this.healthPermissionTimeout = const Duration(seconds: 65),
+    this.interactiveTimeout = const Duration(minutes: 5),
+    this.blendRunner,
+    this.stitchRunner,
+    this.displayGeometryRunner,
   });
 
   final ParseResult initialResult;
@@ -81,12 +90,34 @@ class WorkbenchScreen extends StatefulWidget {
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
   final VoidCallback? onReplayOnboarding;
+  @visibleForTesting
+  final Duration isolateTimeout;
+  @visibleForTesting
+  final Duration exportTimeout;
+  @visibleForTesting
+  final Duration healthPermissionTimeout;
+  @visibleForTesting
+  final Duration interactiveTimeout;
+  @visibleForTesting
+  final Future<ParseResult> Function(
+    List<BlendSource> sources,
+    BlendConfiguration config,
+  )? blendRunner;
+  @visibleForTesting
+  final Future<StitchResult> Function(
+    List<StitchSource> sources,
+    StitchConfiguration config,
+  )? stitchRunner;
+  @visibleForTesting
+  final Future<ActivityDisplayGeometry> Function(Activity activity)?
+      displayGeometryRunner;
 
   @override
   State<WorkbenchScreen> createState() => _WorkbenchScreenState();
 }
 
-class _WorkbenchScreenState extends State<WorkbenchScreen> {
+class _WorkbenchScreenState extends State<WorkbenchScreen>
+    with WidgetsBindingObserver {
   int _selectedTab = 0;
   late ParseResult _activeResult;
   BlendConfiguration? _blendConfig;
@@ -96,6 +127,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   late TextEditingController _descriptionController;
   late TextEditingController _fileNameController;
   late TextEditingController _distanceOverrideController;
+  late TextEditingController _elevationGainController;
+  late TextEditingController _elevationOffsetController;
+  late TextEditingController _overallPaceMinController;
+  late TextEditingController _overallPaceSecController;
+  final Map<int, ({TextEditingController min, TextEditingController sec})>
+      _splitPaceControllers =
+      <int, ({TextEditingController min, TextEditingController sec})>{};
   late TextEditingController _caloriesController;
   late TextEditingController _deviceInfoController;
   bool _hasCustomFileName = false;
@@ -105,6 +143,16 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   late String _lastNotifiedDescription;
   late SportType _sportType;
   double? _distanceOverrideMeters;
+  double? _elevationGainOverrideMeters;
+  double? _elevationOffsetMeters;
+  String? _elevationGainErrorText;
+  String? _elevationOffsetErrorText;
+  PaceOverrideMode _paceOverrideMode = PaceOverrideMode.overall;
+  double? _overallPaceSecondsPerKm;
+  final Map<int, double> _splitPacesSecondsPerKm = <int, double>{};
+  late double _paceSplitLengthMeters;
+  bool _overallPaceInvalidZero = false;
+  final Set<int> _invalidZeroSplitIndices = <int>{};
   ExportFormat _exportFormat = ExportFormat.fit;
   final Set<StrippableChannel> _strippedChannels = <StrippableChannel>{};
   bool _isExporting = false;
@@ -115,6 +163,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _titleCopied = false;
   bool _descriptionCopied = false;
   ActivityDisplayGeometry? _displayGeometry;
+  bool _geometryLoadFailed = false;
+  int _geometryBuildGeneration = 0;
+  int _multiFileConfigGeneration = 0;
   bool? _isMapTilesAvailable;
   Timer? _editPersistDebounce;
   bool _hasPendingSessionEdit = false;
@@ -125,6 +176,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeResult = widget.initialResult;
     _blendConfig = widget.initialBlendConfig;
     _stitchParts = widget.initialStitchParts;
@@ -147,6 +199,53 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             )
           : '',
     );
+    _elevationGainOverrideMeters = initialEdit?.elevationGainOverrideMeters;
+    _elevationOffsetMeters = initialEdit?.elevationOffsetMeters;
+    _elevationGainController = TextEditingController(
+      text: _elevationGainOverrideMeters != null
+          ? formatElevationInput(
+              _elevationGainOverrideMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+    _elevationOffsetController = TextEditingController(
+      text: _elevationOffsetMeters != null
+          ? formatElevationInput(
+              _elevationOffsetMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+
+    final initialPace = initialEdit?.paceOverride;
+    if (initialPace != null) {
+      _paceOverrideMode = initialPace.mode;
+      _overallPaceSecondsPerKm = initialPace.overallPaceSecondsPerKm;
+      _splitPacesSecondsPerKm.addAll(initialPace.splitPacesSecondsPerKm);
+      _paceSplitLengthMeters =
+          initialPace.splitPacesSecondsPerKm.isNotEmpty &&
+                  initialPace.splitLengthMeters.isFinite &&
+                  initialPace.splitLengthMeters >=
+                      PaceOverride.minSplitLengthMeters
+              ? initialPace.splitLengthMeters
+              : unitSplitLengthMeters(widget.unitSystem);
+    } else {
+      _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+    }
+
+    _overallPaceMinController = TextEditingController();
+    _overallPaceSecController = TextEditingController();
+    if (_overallPaceSecondsPerKm != null &&
+        _overallPaceSecondsPerKm!.isFinite &&
+        _overallPaceSecondsPerKm! > 0) {
+      _setPaceControllers(
+        _overallPaceMinController,
+        _overallPaceSecController,
+        _overallPaceSecondsPerKm!,
+        units: widget.unitSystem,
+      );
+    }
 
     if (initialEdit?.clearCalories == true) {
       _hasCustomCalories = true;
@@ -179,6 +278,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     if (initialEdit != null && initialEdit.strippedChannels.isNotEmpty) {
       _strippedChannels.addAll(initialEdit.strippedChannels);
     }
+    _pruneOutOfRangeSplitOverrides();
+    for (final entry in _splitPacesSecondsPerKm.entries) {
+      final pair = _splitPaceControllers[entry.key];
+      if (pair != null && entry.value.isFinite && entry.value > 0) {
+        _setPaceControllers(
+          pair.min,
+          pair.sec,
+          entry.value,
+          units: _splitDisplayUnits,
+        );
+      }
+    }
 
     _fileNameController = TextEditingController(text: _smartDefaultFileName);
     _lastNotifiedTitle = _titleController.text;
@@ -191,13 +302,61 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   @override
   void didUpdateWidget(covariant WorkbenchScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.unitSystem != widget.unitSystem &&
-        _distanceOverrideMeters != null) {
-      _distanceOverrideController.text = formatDistanceInput(
-        _distanceOverrideMeters!,
-        units: widget.unitSystem,
-      );
+    if (oldWidget.unitSystem != widget.unitSystem) {
+      if (_distanceOverrideMeters != null) {
+        _distanceOverrideController.text = formatDistanceInput(
+          _distanceOverrideMeters!,
+          units: widget.unitSystem,
+        );
+      }
+      if (_elevationGainOverrideMeters != null) {
+        _elevationGainController.text = formatElevationInput(
+          _elevationGainOverrideMeters!,
+          units: widget.unitSystem,
+        );
+        _elevationGainErrorText = null;
+      }
+      if (_elevationOffsetMeters != null) {
+        _elevationOffsetController.text = formatElevationInput(
+          _elevationOffsetMeters!,
+          units: widget.unitSystem,
+        );
+        _elevationOffsetErrorText = null;
+      }
+      if (_overallPaceSecondsPerKm != null) {
+        _setPaceControllers(
+          _overallPaceMinController,
+          _overallPaceSecController,
+          _overallPaceSecondsPerKm!,
+          units: widget.unitSystem,
+        );
+        _overallPaceInvalidZero = false;
+      }
+      if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _clearSplitPaceState();
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _flushPendingSessionEdit();
+    }
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _onTitleChanged() {
@@ -222,6 +381,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       description: edit.description,
       sportType: edit.sportType,
       distanceOverrideMeters: edit.distanceOverrideMeters,
+      elevationGainOverrideMeters: edit.elevationGainOverrideMeters,
+      elevationOffsetMeters: edit.elevationOffsetMeters,
+      paceOverride: edit.paceOverride,
       caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
       clearCalories: _hasCustomCalories ? edit.clearCalories : false,
       deviceInfoOverride:
@@ -229,16 +391,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       clearDeviceInfo: _hasCustomDeviceInfo ? edit.clearDeviceInfo : false,
       strippedChannels: edit.strippedChannels,
     );
-    final diagnostics = CoreEngine.analyzeDistance(
-      _activeResult.activity,
-      isImperial: false,
-      distanceOverrideMeters: _distanceOverrideMeters,
+    final effectiveSummary = CoreEngine.computeSummary(
+      CoreEngine.applyEdits(_activeResult.activity, persistedEdit),
     );
     return WorkbenchSessionSnapshot(
       title: edit.title ?? _activeResult.activity.title,
       sportType: _sportType,
-      distanceMeters: diagnostics.effectiveDistanceMeters,
-      duration: _activeResult.summary.duration,
+      distanceMeters: effectiveSummary.gpsDistanceMeters,
+      duration: effectiveSummary.duration,
       edit: persistedEdit,
       blendConfig: _blendConfig,
       stitchConfig: _stitchConfig,
@@ -313,9 +473,15 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     return 'Pulled ${items[0]}, ${items[1]}, and ${items[2]} from Health.';
   }
 
-  void _setHealthEnrichmentStatus(String message, {required bool isError}) {
+  void _setHealthEnrichmentStatus(
+    String message, {
+    required bool isError,
+    bool clearBusy = true,
+  }) {
     setState(() {
-      _isPullingHealthBiometrics = false;
+      if (clearBusy) {
+        _isPullingHealthBiometrics = false;
+      }
       _healthEnrichmentStatusMessage = message;
       _healthEnrichmentStatusIsError = isError;
     });
@@ -334,8 +500,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
 
     try {
-      final availability =
-          await widget.platformIoPort.checkHealthAvailability();
+      final availability = await widget.platformIoPort
+          .checkHealthAvailability()
+          .timeout(widget.isolateTimeout);
       if (!mounted) return;
       if (availability == HealthPlatformAvailability.unavailable) {
         _setHealthEnrichmentStatus(
@@ -352,8 +519,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         return;
       }
 
-      final permission =
-          await widget.platformIoPort.requestHealthBiometricsPermissions();
+      final permission = await widget.platformIoPort
+          .requestHealthBiometricsPermissions()
+          .timeout(widget.healthPermissionTimeout);
       if (!mounted) return;
       if (permission == HealthPermissionStatus.denied) {
         _setHealthEnrichmentStatus(
@@ -385,10 +553,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         return;
       }
 
-      final rawPayload = await widget.platformIoPort.readHealthBiometrics(
-        startTime: startTime,
-        endTime: endTime,
-      );
+      final rawPayload = await widget.platformIoPort
+          .readHealthBiometrics(
+            startTime: startTime,
+            endTime: endTime,
+          )
+          .timeout(widget.isolateTimeout);
       if (!mounted) return;
 
       // Never overwrite user-edited or explicitly cleared Calories in the
@@ -413,7 +583,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
               activity,
               payload,
               baseDiagnostics: _activeResult.diagnostics,
-            );
+            ).timeout(widget.isolateTimeout);
       if (!mounted) return;
 
       if (!enrichment.hasChanges) {
@@ -433,8 +603,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           enrichment.addedCalories,
         ),
         isError: false,
+        clearBusy: false,
       );
 
+      _editPersistDebounce?.cancel();
+      _editPersistDebounce = null;
+      _hasPendingSessionEdit = false;
       final snapshot = _buildSessionSnapshot();
       if (widget.onActivityEnriched != null) {
         await widget.onActivityEnriched!(
@@ -445,31 +619,72 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         widget.onSessionEdited?.call(snapshot);
       }
     } catch (e) {
+      debugPrint('Health biometrics pull failed: ${e.runtimeType}');
       if (!mounted) return;
       _setHealthEnrichmentStatus(
-        'Could not pull biometrics from Health: $e',
+        'Could not pull biometrics from Health. Try again.',
         isError: true,
       );
+    } finally {
+      if (mounted && _isPullingHealthBiometrics) {
+        setState(() => _isPullingHealthBiometrics = false);
+      }
     }
   }
 
   Future<void> _loadVisualInspectorData() async {
-    final activity = _activeResult.activity;
-    final onlineFuture = widget.platformIoPort.isMapTilesAvailable();
-    if (activity.trackpoints.length <= 2000) {
-      _displayGeometry = CoreEngine.buildDisplayGeometry(activity);
+    final effectiveActivity = _buildEffectiveActivity();
+    final generation = ++_geometryBuildGeneration;
+    final onlineFuture = widget.platformIoPort
+        .isMapTilesAvailable()
+        .timeout(widget.isolateTimeout)
+        .catchError((Object e) {
+      debugPrint('Map tiles check failed: ${e.runtimeType}');
+      return false;
+    });
+
+    if (effectiveActivity.trackpoints.length <= 2000 &&
+        widget.displayGeometryRunner == null) {
+      try {
+        final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
+        if (generation == _geometryBuildGeneration) {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
+      } catch (e) {
+        debugPrint('Display geometry build failed: ${e.runtimeType}');
+        if (generation == _geometryBuildGeneration) {
+          _geometryLoadFailed = true;
+        }
+      }
       final isOnline = await onlineFuture;
       if (!mounted) return;
       setState(() => _isMapTilesAvailable = isOnline);
       return;
     }
 
-    final geometryFuture = CoreEngine.buildDisplayGeometryInIsolate(activity);
-    final results = await Future.wait<Object>([geometryFuture, onlineFuture]);
+    ActivityDisplayGeometry? geometry;
+    var geometryFailed = false;
+    try {
+      geometry = await (widget.displayGeometryRunner ??
+              CoreEngine.buildDisplayGeometryInIsolate)(effectiveActivity)
+          .timeout(widget.isolateTimeout);
+    } catch (e) {
+      debugPrint('Display geometry build failed: ${e.runtimeType}');
+      geometryFailed = true;
+    }
+    final isOnline = await onlineFuture;
     if (!mounted) return;
     setState(() {
-      _displayGeometry = results[0] as ActivityDisplayGeometry;
-      _isMapTilesAvailable = results[1] as bool;
+      if (generation == _geometryBuildGeneration) {
+        if (geometryFailed) {
+          _geometryLoadFailed = true;
+        } else {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
+      }
+      _isMapTilesAvailable = isOnline;
     });
   }
 
@@ -477,11 +692,24 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     ParseResult nextResult, {
     bool syncSportType = false,
     List<StitchedPartInfo>? nextStitchParts,
+    bool Function()? shouldApply,
   }) async {
-    final geometry = nextResult.activity.trackpoints.length <= 2000
-        ? CoreEngine.buildDisplayGeometry(nextResult.activity)
-        : await CoreEngine.buildDisplayGeometryInIsolate(nextResult.activity);
-    if (!mounted) return;
+    final effectiveNext = _buildEffectiveActivity(nextResult.activity);
+    final generation = ++_geometryBuildGeneration;
+    ActivityDisplayGeometry? geometry;
+    var geometryFailed = false;
+    try {
+      geometry = effectiveNext.trackpoints.length <= 2000 &&
+              widget.displayGeometryRunner == null
+          ? CoreEngine.buildDisplayGeometry(effectiveNext)
+          : await (widget.displayGeometryRunner ??
+                  CoreEngine.buildDisplayGeometryInIsolate)(effectiveNext)
+              .timeout(widget.isolateTimeout);
+    } catch (e) {
+      debugPrint('Display geometry build failed: ${e.runtimeType}');
+      geometryFailed = true;
+    }
+    if (!mounted || (shouldApply != null && !shouldApply())) return;
     setState(() {
       _activeResult = nextResult;
       if (syncSportType) {
@@ -490,7 +718,15 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       if (nextStitchParts != null) {
         _stitchParts = nextStitchParts;
       }
-      _displayGeometry = geometry;
+      if (generation == _geometryBuildGeneration) {
+        if (geometryFailed) {
+          _displayGeometry = null;
+          _geometryLoadFailed = true;
+        } else {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
+      }
       if (!_hasCustomFileName) {
         _fileNameController.text = _smartDefaultFileName;
       }
@@ -501,36 +737,60 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       if (!_hasCustomDeviceInfo) {
         _deviceInfoController.text = nextResult.activity.deviceInfo ?? '';
       }
+      _pruneOutOfRangeSplitOverrides(nextResult.activity);
     });
   }
 
   Future<void> _updateBlendConfig(BlendConfiguration nextConfig) async {
     final sources = widget.blendSources;
     if (sources == null) return;
+    final gen = ++_multiFileConfigGeneration;
     setState(() => _blendConfig = nextConfig);
-    final blended = await CoreEngine.blendActivitiesInIsolate(
-      sources,
-      nextConfig,
-    );
-    if (!mounted) return;
-    await _applyRecomputedResult(blended, syncSportType: true);
-    _notifySessionEdited();
+    try {
+      final blended = await (widget.blendRunner ??
+              CoreEngine.blendActivitiesInIsolate)(
+        sources,
+        nextConfig,
+      ).timeout(widget.isolateTimeout);
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      await _applyRecomputedResult(
+        blended,
+        syncSportType: true,
+        shouldApply: () => gen == _multiFileConfigGeneration,
+      );
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _notifySessionEdited();
+    } catch (e) {
+      debugPrint('Blend recomputation failed: ${e.runtimeType}');
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _showErrorSnackBar('Could not update blended activity. Try again.');
+    }
   }
 
   Future<void> _updateStitchConfig(StitchConfiguration nextConfig) async {
     final sources = widget.stitchSources;
     if (sources == null) return;
+    final gen = ++_multiFileConfigGeneration;
     setState(() => _stitchConfig = nextConfig);
-    final stitched = await CoreEngine.stitchActivitiesInIsolate(
-      sources,
-      nextConfig,
-    );
-    if (!mounted) return;
-    await _applyRecomputedResult(
-      stitched.asParseResult,
-      nextStitchParts: stitched.parts,
-    );
-    _notifySessionEdited();
+    try {
+      final stitched = await (widget.stitchRunner ??
+              CoreEngine.stitchActivitiesInIsolate)(
+        sources,
+        nextConfig,
+      ).timeout(widget.isolateTimeout);
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      await _applyRecomputedResult(
+        stitched.asParseResult,
+        nextStitchParts: stitched.parts,
+        shouldApply: () => gen == _multiFileConfigGeneration,
+      );
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _notifySessionEdited();
+    } catch (e) {
+      debugPrint('Stitch recomputation failed: ${e.runtimeType}');
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _showErrorSnackBar('Could not update stitched activity. Try again.');
+    }
   }
 
   void _onBaseTimelineChanged(String? newBaseId) {
@@ -588,15 +848,26 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   @override
   void dispose() {
+    _flushPendingSessionEdit();
     _editPersistDebounce?.cancel();
     _editPersistDebounce = null;
     _hasPendingSessionEdit = false;
+    WidgetsBinding.instance.removeObserver(this);
     _titleController.removeListener(_onTitleChanged);
     _descriptionController.removeListener(_onDescriptionChanged);
     _titleController.dispose();
     _descriptionController.dispose();
     _fileNameController.dispose();
     _distanceOverrideController.dispose();
+    _elevationGainController.dispose();
+    _elevationOffsetController.dispose();
+    _overallPaceMinController.dispose();
+    _overallPaceSecController.dispose();
+    for (final pair in _splitPaceControllers.values) {
+      pair.min.dispose();
+      pair.sec.dispose();
+    }
+    _splitPaceControllers.clear();
     _caloriesController.dispose();
     _deviceInfoController.dispose();
     super.dispose();
@@ -625,26 +896,210 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   bool get _hasInvalidCalories => _caloriesErrorText != null;
 
-  ActivityEdit get _currentEdit {
+  UnitSystem get _splitDisplayUnits =>
+      (_paceSplitLengthMeters - PaceOverride.imperialSplitLengthMeters).abs() <
+              1.0
+          ? UnitSystem.imperial
+          : UnitSystem.metric;
+
+  bool get _isSplitLengthMismatched =>
+      (_paceSplitLengthMeters - unitSplitLengthMeters(widget.unitSystem))
+          .abs() >
+      1.0;
+
+  bool get _hasSplitUnitMismatch =>
+      _splitPacesSecondsPerKm.isNotEmpty && _isSplitLengthMismatched;
+
+  static void _setPaceControllers(
+    TextEditingController minController,
+    TextEditingController secController,
+    double secondsPerKm, {
+    required UnitSystem units,
+  }) {
+    final formatted = splitPaceMinutesSeconds(secondsPerKm, units: units);
+    minController.text = '${formatted.minutes}';
+    secController.text = formatted.seconds.toString().padLeft(2, '0');
+  }
+
+  bool _isPaceOverrideEnabledFor(Activity activity) {
+    if (activity.trackpoints.length < 2) return false;
+    final effectiveDistance = CoreEngine.analyzeDistance(
+      activity,
+      isImperial: false,
+      distanceOverrideMeters: _distanceOverrideMeters,
+    ).effectiveDistanceMeters;
+    return effectiveDistance.isFinite && effectiveDistance > 0;
+  }
+
+  bool get _isPaceOverrideEnabled =>
+      _isPaceOverrideEnabledFor(_activeResult.activity);
+
+  PaceOverride? _paceOverrideFor(Activity activity) {
+    if (!_isPaceOverrideEnabledFor(activity)) return null;
+    final candidate = PaceOverride(
+      mode: _paceOverrideMode,
+      overallPaceSecondsPerKm: _overallPaceSecondsPerKm,
+      splitPacesSecondsPerKm: Map.unmodifiable(_splitPacesSecondsPerKm),
+      splitLengthMeters: _paceSplitLengthMeters,
+    );
+    return candidate.isActive ? candidate : null;
+  }
+
+  PaceOverride? get _currentPaceOverride =>
+      _paceOverrideFor(_activeResult.activity);
+
+  String? get _overallPaceErrorText =>
+      _overallPaceInvalidZero ? 'Pace must be greater than 0:00' : null;
+
+  static bool _isZeroPaceInput(String minutesRaw, String secondsRaw) {
+    final minTrimmed = minutesRaw.trim();
+    final secTrimmed = secondsRaw.trim();
+    if (minTrimmed.isEmpty && secTrimmed.isEmpty) return false;
+    final mins = minTrimmed.isEmpty ? 0 : int.tryParse(minTrimmed);
+    final secs = secTrimmed.isEmpty ? 0 : int.tryParse(secTrimmed);
+    return mins != null &&
+        secs != null &&
+        mins >= 0 &&
+        secs >= 0 &&
+        (mins * 60 + secs.clamp(0, 59)) == 0;
+  }
+
+  int _currentSplitCount([Activity? activity]) {
+    return CoreEngine.computePaceSplits(
+      activity ?? _activeResult.activity,
+      distanceOverrideMeters: _distanceOverrideMeters,
+      splitLengthMeters: _paceSplitLengthMeters,
+    ).length;
+  }
+
+  void _syncSplitPaceControllers(int splitCount) {
+    final cappedCount = splitCount.clamp(0, PaceOverride.maxPaceSplits);
+    final keysToRemove = [
+      for (final key in _splitPaceControllers.keys)
+        if (key < 1 || key > cappedCount) key,
+    ];
+    for (final key in keysToRemove) {
+      final pair = _splitPaceControllers.remove(key);
+      pair?.min.dispose();
+      pair?.sec.dispose();
+    }
+    for (var i = 1; i <= cappedCount; i++) {
+      _splitPaceControllers.putIfAbsent(
+        i,
+        () => (
+          min: TextEditingController(),
+          sec: TextEditingController(),
+        ),
+      );
+    }
+  }
+
+  void _pruneOutOfRangeSplitOverrides([Activity? activity]) {
+    var splitCount = _currentSplitCount(activity);
+    _splitPacesSecondsPerKm.removeWhere(
+      (index, _) => index < 1 || index > splitCount,
+    );
+    _invalidZeroSplitIndices.removeWhere(
+      (index) => index < 1 || index > splitCount,
+    );
+    if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+      _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+      _clearSplitPaceState();
+      splitCount = _currentSplitCount(activity);
+    }
+    _syncSplitPaceControllers(splitCount);
+  }
+
+  ActivityEdit _buildEditFor(Activity activity) {
     final rawCaloriesText = _caloriesController.text.trim();
     final parsedCalories = _parseNonNegativeCalories(rawCaloriesText);
     final clearCalories = rawCaloriesText.isEmpty &&
-        (_activeResult.activity.calories != null || _hasCustomCalories);
+        (activity.calories != null || _hasCustomCalories);
     final rawDeviceInfoText = _deviceInfoController.text.trim();
 
     return ActivityEdit(
       title: _titleController.text.trim().isEmpty
-          ? _activeResult.activity.title
+          ? activity.title
           : _titleController.text.trim(),
       description: _descriptionController.text.trim(),
       sportType: _sportType,
       distanceOverrideMeters: _distanceOverrideMeters,
+      elevationGainOverrideMeters: _elevationGainOverrideMeters,
+      elevationOffsetMeters: _elevationOffsetMeters,
+      paceOverride: _paceOverrideFor(activity),
       caloriesOverride: parsedCalories,
       clearCalories: clearCalories,
       deviceInfoOverride:
           rawDeviceInfoText.isNotEmpty ? rawDeviceInfoText : null,
       clearDeviceInfo: _isDeviceInfoCleared,
       strippedChannels: Set.unmodifiable(_strippedChannels),
+    );
+  }
+
+  ActivityEdit get _currentEdit => _buildEditFor(_activeResult.activity);
+
+  ActivityEdit _buildPreviewEdit([ActivityEdit? baseEdit]) {
+    final edit = baseEdit ?? _currentEdit;
+    if (_hasInvalidCalories && !edit.clearCalories) {
+      return edit.copyWith(clearCalories: true);
+    }
+    return edit;
+  }
+
+  Activity _buildEffectiveActivity([Activity? sourceActivity]) {
+    final activity = sourceActivity ?? _activeResult.activity;
+    return CoreEngine.applyEdits(
+      activity,
+      _buildPreviewEdit(_buildEditFor(activity)),
+    );
+  }
+
+  void _recomputeEffectiveGeometry(Activity effectiveActivity) {
+    final generation = ++_geometryBuildGeneration;
+    if (effectiveActivity.trackpoints.length <= 2000 &&
+        widget.displayGeometryRunner == null) {
+      try {
+        final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
+        setState(() {
+          if (generation == _geometryBuildGeneration) {
+            _displayGeometry = geometry;
+            _geometryLoadFailed = false;
+          }
+        });
+      } catch (e) {
+        debugPrint('Display geometry recomputation failed: ${e.runtimeType}');
+        setState(() {
+          if (generation == _geometryBuildGeneration) {
+            _geometryLoadFailed = true;
+          }
+        });
+        _showErrorSnackBar('Could not update route preview.');
+      }
+      return;
+    }
+    unawaited(
+      (widget.displayGeometryRunner ??
+              CoreEngine.buildDisplayGeometryInIsolate)(effectiveActivity)
+          .timeout(widget.isolateTimeout)
+          .then(
+        (geometry) {
+          if (!mounted || generation != _geometryBuildGeneration) return;
+          setState(() {
+            _displayGeometry = geometry;
+            _geometryLoadFailed = false;
+          });
+        },
+        onError: (Object e) {
+          debugPrint(
+            'Display geometry recomputation failed: ${e.runtimeType}',
+          );
+          if (!mounted || generation != _geometryBuildGeneration) return;
+          setState(() {
+            _geometryLoadFailed = true;
+          });
+          _showErrorSnackBar('Could not update route preview.');
+        },
+      ),
     );
   }
 
@@ -686,6 +1141,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _strippedChannels.add(channel);
       }
     });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
     _notifySessionEdited();
   }
 
@@ -696,25 +1152,217 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         targetMeters,
         units: widget.unitSystem,
       );
+      _pruneOutOfRangeSplitOverrides();
     });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
     _notifySessionEdited();
   }
 
   void _onDistanceOverrideChanged(String raw) {
+    final previousDistance = _distanceOverrideMeters;
+    final parsed = parseDistanceOverrideMeters(
+      raw,
+      units: widget.unitSystem,
+    );
+    final changed = parsed != previousDistance;
     setState(() {
-      _distanceOverrideMeters = parseDistanceOverrideMeters(
-        raw,
-        units: widget.unitSystem,
-      );
+      _distanceOverrideMeters = parsed;
+      if (changed) {
+        _pruneOutOfRangeSplitOverrides();
+      }
     });
-    _scheduleSessionEdited();
+    if (changed) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _clearDistanceOverride() {
     setState(() {
       _distanceOverrideMeters = null;
       _distanceOverrideController.clear();
+      _pruneOutOfRangeSplitOverrides();
     });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onElevationGainChanged(String raw) {
+    final previousGain = _elevationGainOverrideMeters;
+    final trimmed = raw.trim();
+    final parsed =
+        parseElevationGainMeters(trimmed, units: widget.unitSystem);
+    setState(() {
+      _elevationGainOverrideMeters = parsed;
+      _elevationGainErrorText = (trimmed.isNotEmpty && parsed == null)
+          ? 'Enter 0 or a positive number'
+          : null;
+    });
+    if (parsed != previousGain) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
+  }
+
+  void _clearElevationGain() {
+    setState(() {
+      _elevationGainOverrideMeters = null;
+      _elevationGainErrorText = null;
+      _elevationGainController.clear();
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onElevationOffsetChanged(String raw) {
+    final previousOffset = _elevationOffsetMeters;
+    final trimmed = raw.trim();
+    final parsed =
+        parseElevationOffsetMeters(trimmed, units: widget.unitSystem);
+    final isPartialSign = trimmed == '-' || trimmed == '+';
+    setState(() {
+      _elevationOffsetMeters = parsed;
+      _elevationOffsetErrorText =
+          (trimmed.isNotEmpty && !isPartialSign && parsed == null)
+              ? 'Enter a valid number'
+              : null;
+    });
+    if (parsed != previousOffset) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
+  }
+
+  void _clearElevationOffset() {
+    setState(() {
+      _elevationOffsetMeters = null;
+      _elevationOffsetErrorText = null;
+      _elevationOffsetController.clear();
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onPaceOverrideModeChanged(PaceOverrideMode mode) {
+    if (_paceOverrideMode == mode) return;
+    setState(() {
+      _paceOverrideMode = mode;
+      if (mode == PaceOverrideMode.perSplit) {
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onOverallPaceChanged() {
+    final previousPace = _overallPaceSecondsPerKm;
+    final minRaw = _overallPaceMinController.text;
+    final secRaw = _overallPaceSecController.text;
+    final isZero = _isZeroPaceInput(minRaw, secRaw);
+    final parsed = parsePaceMinutesSeconds(
+      minutesRaw: minRaw,
+      secondsRaw: secRaw,
+      units: widget.unitSystem,
+    );
+    setState(() {
+      _overallPaceInvalidZero = isZero;
+      _overallPaceSecondsPerKm = parsed;
+    });
+    if (parsed != previousPace) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
+  }
+
+  void _clearOverallPaceOverride() {
+    setState(() {
+      _overallPaceInvalidZero = false;
+      _overallPaceSecondsPerKm = null;
+      _overallPaceMinController.clear();
+      _overallPaceSecController.clear();
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onSplitPaceChanged(int splitIndex) {
+    final pair = _splitPaceControllers[splitIndex];
+    if (pair == null) return;
+    final previousPace = _splitPacesSecondsPerKm[splitIndex];
+    final minRaw = pair.min.text;
+    final secRaw = pair.sec.text;
+    final isZero = _isZeroPaceInput(minRaw, secRaw);
+    final parsed = parsePaceMinutesSeconds(
+      minutesRaw: minRaw,
+      secondsRaw: secRaw,
+      units: _splitDisplayUnits,
+    );
+    final nextPace = isZero ? null : parsed;
+    setState(() {
+      if (isZero) {
+        _invalidZeroSplitIndices.add(splitIndex);
+        _splitPacesSecondsPerKm.remove(splitIndex);
+      } else {
+        _invalidZeroSplitIndices.remove(splitIndex);
+        if (parsed != null) {
+          _splitPacesSecondsPerKm[splitIndex] = parsed;
+        } else {
+          _splitPacesSecondsPerKm.remove(splitIndex);
+        }
+      }
+    });
+    if (nextPace != previousPace) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
+  }
+
+  void _resetSplitPace(int splitIndex) {
+    final pair = _splitPaceControllers[splitIndex];
+    setState(() {
+      _splitPacesSecondsPerKm.remove(splitIndex);
+      _invalidZeroSplitIndices.remove(splitIndex);
+      pair?.min.clear();
+      pair?.sec.clear();
+      if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _clearSplitPaceState();
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _clearSplitPaceState() {
+    _splitPacesSecondsPerKm.clear();
+    _invalidZeroSplitIndices.clear();
+    for (final pair in _splitPaceControllers.values) {
+      pair.min.clear();
+      pair.sec.clear();
+    }
+  }
+
+  void _clearAllSplitPaces() {
+    setState(() {
+      _clearSplitPaceState();
+      if (_isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _resetPaceSplitUnit() {
+    setState(() {
+      _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+      _clearSplitPaceState();
+      _syncSplitPaceControllers(_currentSplitCount());
+    });
+    _recomputeEffectiveGeometry(_buildEffectiveActivity());
     _notifySessionEdited();
   }
 
@@ -762,11 +1410,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
     try {
       final fileName = _resolvedExportFileName;
-      final result = await _buildExportResult();
-      final saved = await widget.platformIoPort.saveExportFile(
-        suggestedFileName: fileName,
-        bytes: result.bytes,
-      );
+      final result = await _buildExportResult().timeout(widget.exportTimeout);
+      final saved = await widget.platformIoPort
+          .saveExportFile(
+            suggestedFileName: fileName,
+            bytes: result.bytes,
+          )
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       if (saved) {
         _editPersistDebounce?.cancel();
@@ -779,6 +1429,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             ? 'Export File saved as $fileName.'
             : 'Save cancelled.';
       });
+    } catch (e) {
+      debugPrint('Export save failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not save Export File. Try again.';
+      });
+      _showErrorSnackBar('Could not save Export File. Try again.');
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -793,11 +1450,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
     try {
       final fileName = _resolvedExportFileName;
-      final result = await _buildExportResult();
-      await widget.platformIoPort.shareExportFile(
-        fileName: fileName,
-        bytes: result.bytes,
-      );
+      final result = await _buildExportResult().timeout(widget.exportTimeout);
+      await widget.platformIoPort
+          .shareExportFile(
+            fileName: fileName,
+            bytes: result.bytes,
+          )
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       _editPersistDebounce?.cancel();
       _editPersistDebounce = null;
@@ -806,6 +1465,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       setState(() {
         _exportStatusMessage = 'Shared $fileName.';
       });
+    } catch (e) {
+      debugPrint('Export share failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not share Export File. Try again.';
+      });
+      _showErrorSnackBar('Could not share Export File. Try again.');
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -815,75 +1481,95 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   Future<void> _copyTitle() async {
     final title = _currentEdit.title ?? _activeResult.activity.title;
-    await widget.platformIoPort.copyToClipboard(title);
-    if (!mounted) return;
-    setState(() {
-      _titleCopied = true;
-      _descriptionCopied = false;
-    });
+    try {
+      await widget.platformIoPort
+          .copyToClipboard(title)
+          .timeout(widget.exportTimeout);
+      if (!mounted) return;
+      setState(() {
+        _titleCopied = true;
+        _descriptionCopied = false;
+      });
+    } catch (e) {
+      debugPrint('Copy title failed: ${e.runtimeType}');
+      _showErrorSnackBar('Could not copy title to clipboard.');
+    }
   }
 
   Future<void> _copyDescription() async {
     final description = _currentEdit.description ?? '';
-    await widget.platformIoPort.copyToClipboard(description);
-    if (!mounted) return;
-    setState(() {
-      _descriptionCopied = true;
-      _titleCopied = false;
-    });
+    try {
+      await widget.platformIoPort
+          .copyToClipboard(description)
+          .timeout(widget.exportTimeout);
+      if (!mounted) return;
+      setState(() {
+        _descriptionCopied = true;
+        _titleCopied = false;
+      });
+    } catch (e) {
+      debugPrint('Copy description failed: ${e.runtimeType}');
+      _showErrorSnackBar('Could not copy description to clipboard.');
+    }
   }
 
   Future<void> _openStravaUploadPage() async {
-    final launched = await widget.platformIoPort.launchExternalUrl(
-      Uri.parse('https://www.strava.com/upload/select'),
-    );
-    if (!mounted || launched) return;
-    setState(() {
-      _exportStatusMessage = 'Could not open Strava upload page.';
-    });
+    try {
+      final launched = await widget.platformIoPort
+          .launchExternalUrl(
+            Uri.parse('https://www.strava.com/upload/select'),
+          )
+          .timeout(widget.exportTimeout);
+      if (!mounted || launched) return;
+      setState(() {
+        _exportStatusMessage = 'Could not open Strava upload page.';
+      });
+      _showErrorSnackBar('Could not open Strava upload page.');
+    } catch (e) {
+      debugPrint('Open Strava upload page failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not open Strava upload page.';
+      });
+      _showErrorSnackBar('Could not open Strava upload page.');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final diagnostics = _activeResult.diagnostics;
-    final effectiveActivity = _distanceOverrideMeters != null
-        ? CoreEngine.applyDistanceOverride(
-            _activeResult.activity,
-            _distanceOverrideMeters,
-          )
-        : _activeResult.activity;
     final edit = _currentEdit;
-    final effectiveCalories = (edit.clearCalories || _hasInvalidCalories)
-        ? null
-        : (edit.caloriesOverride ?? _activeResult.summary.calories);
-    final effectiveDeviceInfo = edit.clearDeviceInfo
-        ? null
-        : (edit.deviceInfoOverride ?? _activeResult.summary.deviceInfo);
-    final effectiveSummary = ActivitySummary(
-      trackpointCount: _activeResult.summary.trackpointCount,
-      startTime: _activeResult.summary.startTime,
-      endTime: _activeResult.summary.endTime,
-      duration: _activeResult.summary.duration,
-      gpsDistanceMeters:
-          _distanceOverrideMeters ?? _activeResult.summary.gpsDistanceMeters,
-      elevationGainMeters: _activeResult.summary.elevationGainMeters,
-      avgHeartRateBpm: _activeResult.summary.avgHeartRateBpm,
-      maxHeartRateBpm: _activeResult.summary.maxHeartRateBpm,
-      avgPaceSecondsPerKm: _distanceOverrideMeters != null &&
-              _distanceOverrideMeters! > 0 &&
-              _activeResult.summary.duration.inMilliseconds > 0
-          ? (_activeResult.summary.duration.inMilliseconds / 1000.0) /
-              (_distanceOverrideMeters! / 1000.0)
-          : _activeResult.summary.avgPaceSecondsPerKm,
-      calories: effectiveCalories,
-      deviceInfo: effectiveDeviceInfo,
-      lapCount: _activeResult.summary.lapCount,
-    );
+    final previewEdit = _buildPreviewEdit(edit);
+    final effectiveActivity =
+        CoreEngine.applyEdits(_activeResult.activity, previewEdit);
+    final effectiveSummary = CoreEngine.computeSummary(effectiveActivity);
     final distanceDiagnostics = CoreEngine.analyzeDistance(
       _activeResult.activity,
       isImperial: widget.unitSystem == UnitSystem.imperial,
       distanceOverrideMeters: _distanceOverrideMeters,
     );
+    final isPaceOverrideEnabled = _isPaceOverrideEnabled;
+    final paceSplits =
+        isPaceOverrideEnabled && _paceOverrideMode == PaceOverrideMode.perSplit
+            ? CoreEngine.computePaceSplits(
+                _activeResult.activity,
+                distanceOverrideMeters: _distanceOverrideMeters,
+                paceOverride: _currentPaceOverride,
+                splitLengthMeters: _paceSplitLengthMeters,
+              )
+            : const <PaceSplit>[];
+    final splitMinutesControllers = {
+      for (final entry in _splitPaceControllers.entries)
+        entry.key: entry.value.min,
+    };
+    final splitSecondsControllers = {
+      for (final entry in _splitPaceControllers.entries)
+        entry.key: entry.value.sec,
+    };
+    final splitErrorTexts = {
+      for (final index in _invalidZeroSplitIndices)
+        index: 'Pace must be greater than 0:00',
+    };
 
     return Scaffold(
       appBar: AppBar(
@@ -932,6 +1618,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   currentTitle: _currentEdit.title ?? _activeResult.activity.title,
                   currentSportType: _sportType,
                   displayGeometry: _displayGeometry,
+                  geometryLoadFailed: _geometryLoadFailed,
                   isMapTilesAvailable: _isMapTilesAvailable,
                   unitSystem: widget.unitSystem,
                   missingBiometricLabels: _missingBiometricLabels,
@@ -948,6 +1635,44 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   unitSystem: widget.unitSystem,
                   onDistanceOverrideChanged: _onDistanceOverrideChanged,
                   onClearDistanceOverride: _clearDistanceOverride,
+                  elevationGainController: _elevationGainController,
+                  elevationOffsetController: _elevationOffsetController,
+                  hasElevationGainOverride:
+                      _elevationGainOverrideMeters != null,
+                  hasElevationOffsetOverride: _elevationOffsetMeters != null,
+                  elevationGainErrorText: _elevationGainErrorText,
+                  elevationOffsetErrorText: _elevationOffsetErrorText,
+                  onElevationGainChanged: _onElevationGainChanged,
+                  onClearElevationGain: _clearElevationGain,
+                  onElevationOffsetChanged: _onElevationOffsetChanged,
+                  onClearElevationOffset: _clearElevationOffset,
+                  isPaceOverrideEnabled: isPaceOverrideEnabled,
+                  paceOverrideMode: _paceOverrideMode,
+                  splitDisplayUnits: _splitDisplayUnits,
+                  effectiveSummary: effectiveSummary,
+                  overallPaceMinutesController: _overallPaceMinController,
+                  overallPaceSecondsController: _overallPaceSecController,
+                  hasActiveOverallPaceOverride:
+                      _overallPaceSecondsPerKm != null &&
+                          _overallPaceSecondsPerKm!.isFinite &&
+                          _overallPaceSecondsPerKm! > 0,
+                  overallPaceErrorText: _overallPaceErrorText,
+                  onPaceOverrideModeChanged: _onPaceOverrideModeChanged,
+                  onOverallPaceChanged: _onOverallPaceChanged,
+                  onClearOverallPace: _clearOverallPaceOverride,
+                  paceSplits: paceSplits,
+                  splitMinutesControllers: splitMinutesControllers,
+                  splitSecondsControllers: splitSecondsControllers,
+                  splitErrorTexts: splitErrorTexts,
+                  onSplitPaceChanged: _onSplitPaceChanged,
+                  onResetSplitPace: _resetSplitPace,
+                  onClearAllSplitPaces: _clearAllSplitPaces,
+                  onResetPaceSplitUnit: _resetPaceSplitUnit,
+                  hasActiveSplitPaceOverrides:
+                      _splitPacesSecondsPerKm.values.any(
+                    (p) => p.isFinite && p > 0,
+                  ),
+                  hasSplitUnitMismatch: _hasSplitUnitMismatch,
                   caloriesController: _caloriesController,
                   caloriesErrorText: _caloriesErrorText,
                   onCaloriesChanged: _onCaloriesChanged,
@@ -1103,6 +1828,7 @@ class _OverviewTab extends StatelessWidget {
     required this.currentTitle,
     required this.currentSportType,
     required this.displayGeometry,
+    required this.geometryLoadFailed,
     required this.isMapTilesAvailable,
     required this.unitSystem,
     required this.missingBiometricLabels,
@@ -1122,6 +1848,7 @@ class _OverviewTab extends StatelessWidget {
   final String currentTitle;
   final SportType currentSportType;
   final ActivityDisplayGeometry? displayGeometry;
+  final bool geometryLoadFailed;
   final bool? isMapTilesAvailable;
   final UnitSystem unitSystem;
   final List<String> missingBiometricLabels;
@@ -1174,6 +1901,27 @@ class _OverviewTab extends StatelessWidget {
           RouteMapCard(
             routePoints: displayGeometry!.routePoints,
             isOnline: isMapTilesAvailable,
+          )
+        else if (geometryLoadFailed)
+          Card(
+            key: const Key('geometry-load-error-card'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Could not build route preview for this Activity.',
+                    ),
+                  ),
+                ],
+              ),
+            ),
           )
         else
           const Card(
@@ -2007,6 +2755,37 @@ class _EditTab extends StatelessWidget {
     required this.unitSystem,
     required this.onDistanceOverrideChanged,
     required this.onClearDistanceOverride,
+    required this.elevationGainController,
+    required this.elevationOffsetController,
+    required this.hasElevationGainOverride,
+    required this.hasElevationOffsetOverride,
+    this.elevationGainErrorText,
+    this.elevationOffsetErrorText,
+    required this.onElevationGainChanged,
+    required this.onClearElevationGain,
+    required this.onElevationOffsetChanged,
+    required this.onClearElevationOffset,
+    required this.isPaceOverrideEnabled,
+    required this.paceOverrideMode,
+    required this.splitDisplayUnits,
+    required this.effectiveSummary,
+    required this.overallPaceMinutesController,
+    required this.overallPaceSecondsController,
+    required this.hasActiveOverallPaceOverride,
+    this.overallPaceErrorText,
+    required this.onPaceOverrideModeChanged,
+    required this.onOverallPaceChanged,
+    required this.onClearOverallPace,
+    required this.paceSplits,
+    required this.splitMinutesControllers,
+    required this.splitSecondsControllers,
+    required this.splitErrorTexts,
+    required this.onSplitPaceChanged,
+    required this.onResetSplitPace,
+    required this.onClearAllSplitPaces,
+    required this.onResetPaceSplitUnit,
+    required this.hasActiveSplitPaceOverrides,
+    required this.hasSplitUnitMismatch,
     required this.caloriesController,
     this.caloriesErrorText,
     required this.onCaloriesChanged,
@@ -2042,6 +2821,37 @@ class _EditTab extends StatelessWidget {
   final UnitSystem unitSystem;
   final ValueChanged<String> onDistanceOverrideChanged;
   final VoidCallback onClearDistanceOverride;
+  final TextEditingController elevationGainController;
+  final TextEditingController elevationOffsetController;
+  final bool hasElevationGainOverride;
+  final bool hasElevationOffsetOverride;
+  final String? elevationGainErrorText;
+  final String? elevationOffsetErrorText;
+  final ValueChanged<String> onElevationGainChanged;
+  final VoidCallback onClearElevationGain;
+  final ValueChanged<String> onElevationOffsetChanged;
+  final VoidCallback onClearElevationOffset;
+  final bool isPaceOverrideEnabled;
+  final PaceOverrideMode paceOverrideMode;
+  final UnitSystem splitDisplayUnits;
+  final ActivitySummary effectiveSummary;
+  final TextEditingController overallPaceMinutesController;
+  final TextEditingController overallPaceSecondsController;
+  final bool hasActiveOverallPaceOverride;
+  final String? overallPaceErrorText;
+  final ValueChanged<PaceOverrideMode> onPaceOverrideModeChanged;
+  final VoidCallback onOverallPaceChanged;
+  final VoidCallback onClearOverallPace;
+  final List<PaceSplit> paceSplits;
+  final Map<int, TextEditingController> splitMinutesControllers;
+  final Map<int, TextEditingController> splitSecondsControllers;
+  final Map<int, String?> splitErrorTexts;
+  final ValueChanged<int> onSplitPaceChanged;
+  final ValueChanged<int> onResetSplitPace;
+  final VoidCallback onClearAllSplitPaces;
+  final VoidCallback onResetPaceSplitUnit;
+  final bool hasActiveSplitPaceOverrides;
+  final bool hasSplitUnitMismatch;
   final TextEditingController caloriesController;
   final String? caloriesErrorText;
   final ValueChanged<String> onCaloriesChanged;
@@ -2178,6 +2988,51 @@ class _EditTab extends StatelessWidget {
                   )
                 : null,
           ),
+        ),
+        const SizedBox(height: 16),
+        ElevationOverrideCard(
+          gainController: elevationGainController,
+          offsetController: elevationOffsetController,
+          unitSystem: unitSystem,
+          isElevationStripped:
+              strippedChannels.contains(StrippableChannel.elevation),
+          hasGainOverride: hasElevationGainOverride,
+          hasOffsetOverride: hasElevationOffsetOverride,
+          gainErrorText: elevationGainErrorText,
+          offsetErrorText: elevationOffsetErrorText,
+          onGainChanged: onElevationGainChanged,
+          onClearGain: onClearElevationGain,
+          onOffsetChanged: onElevationOffsetChanged,
+          onClearOffset: onClearElevationOffset,
+        ),
+        const SizedBox(height: 16),
+        PaceOverrideCard(
+          isEnabled: isPaceOverrideEnabled,
+          mode: paceOverrideMode,
+          unitSystem: unitSystem,
+          splitDisplayUnits: splitDisplayUnits,
+          effectiveSummary: effectiveSummary,
+          overallMinutesController: overallPaceMinutesController,
+          overallSecondsController: overallPaceSecondsController,
+          hasActiveOverallOverride: hasActiveOverallPaceOverride,
+          overallPaceErrorText: overallPaceErrorText,
+          onModeChanged: onPaceOverrideModeChanged,
+          onOverallPaceChanged: onOverallPaceChanged,
+          onClearOverall: onClearOverallPace,
+          splits: paceSplits,
+          splitMinutesControllers: splitMinutesControllers,
+          splitSecondsControllers: splitSecondsControllers,
+          splitErrorTexts: splitErrorTexts,
+          onSplitPaceChanged: onSplitPaceChanged,
+          onResetSplit: onResetSplitPace,
+          onClearAllSplits: onClearAllSplitPaces,
+          onResetSplitUnit: onResetPaceSplitUnit,
+          hasActiveSplitOverrides: hasActiveSplitPaceOverrides,
+          hasSplitUnitMismatch: hasSplitUnitMismatch,
+          savedSplitLengthLabel:
+              splitDisplayUnits == UnitSystem.imperial ? '1 mi' : '1 km',
+          currentSplitLengthLabel:
+              unitSystem == UnitSystem.imperial ? '1 mi' : '1 km',
         ),
         const SizedBox(height: 16),
         TextField(

@@ -343,6 +343,12 @@ void main() {
         find.byKey(const Key('edit-title-field')),
         'My Edited Run',
       );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('edit-calories-field')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const Key('edit-calories-field')),
         '600',

@@ -12,6 +12,15 @@ class XmlTrackCodecHelpers {
 
   static const int maxXmlBytes = 50 * 1024 * 1024; // 50 MB
 
+  static const double minLatitude = -90.0;
+  static const double maxLatitude = 90.0;
+  static const double minLongitude = -180.0;
+  static const double maxLongitude = 180.0;
+  static const double minElevationMeters = -1000.0;
+  static const double maxElevationMeters = 15000.0;
+  static const double maxDistanceMeters = 10000000.0;
+  static const double maxLapDurationSeconds = 31536000.0;
+
   /// Decodes UTF-8 [bytes], parses XML, and verifies the root element
   /// matches [expectedRootLocalName], throwing [ActivityParseException] with
   /// actionable [formatLabel] messages on failure.
@@ -81,6 +90,28 @@ class XmlTrackCodecHelpers {
     if (child == null) return null;
     final text = child.innerText.trim();
     return text.isEmpty ? null : text;
+  }
+
+  /// Parses an optional finite floating-point value from [raw], returning
+  /// `null` when absent or empty, and throwing [ActivityParseException] when
+  /// non-finite or outside `[min, max]`.
+  static double? parseOptionalFiniteDouble(
+    String? raw, {
+    required String fieldLabel,
+    double? min,
+    double? max,
+  }) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final parsed = double.tryParse(raw.trim());
+    if (parsed == null || !parsed.isFinite) {
+      throw ActivityParseException(
+        'Invalid $fieldLabel value "$raw". Expected a finite number.',
+      );
+    }
+    if ((min != null && parsed < min) || (max != null && parsed > max)) {
+      throw ActivityParseException('Out-of-range $fieldLabel value "$raw".');
+    }
+    return parsed;
   }
 
   /// Parses an integer string, or falls back to rounding a finite decimal

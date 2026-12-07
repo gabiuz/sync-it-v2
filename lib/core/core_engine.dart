@@ -175,6 +175,33 @@ class CoreEngine {
     );
   }
 
+  /// Applies [edit] (metadata, Distance Override, Pace Override, Elevation
+  /// Override, and Channel stripping) to [activity] without mutating the input.
+  static Activity applyEdits(Activity activity, ActivityEdit edit) {
+    return SummaryCalculator.applyEdits(activity, edit);
+  }
+
+  /// Computes canonical [ActivitySummary] metrics for [activity].
+  static ActivitySummary computeSummary(Activity activity) {
+    return SummaryCalculator.compute(activity);
+  }
+
+  /// Computes distance-bounded [PaceSplit] rows for [activity] after optional
+  /// [distanceOverrideMeters] and optional [paceOverride].
+  static List<PaceSplit> computePaceSplits(
+    Activity activity, {
+    double? distanceOverrideMeters,
+    PaceOverride? paceOverride,
+    double splitLengthMeters = PaceOverride.metricSplitLengthMeters,
+  }) {
+    return SummaryCalculator.computePaceSplits(
+      activity,
+      distanceOverrideMeters: distanceOverrideMeters,
+      paceOverride: paceOverride,
+      splitLengthMeters: splitLengthMeters,
+    );
+  }
+
   /// Evaluates format-specific lossy-export and blocking warnings for
   /// [activity] with [edit] applied under [format].
   static List<ExportWarning> analyzeExportWarnings(

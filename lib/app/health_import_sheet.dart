@@ -11,6 +11,7 @@ Future<HealthWorkoutSummary?> showHealthImportSheet(
   BuildContext context, {
   required PlatformIoPort platformIoPort,
   required UnitSystem unitSystem,
+  Duration healthPermissionTimeout = const Duration(seconds: 65),
 }) {
   return showModalBottomSheet<HealthWorkoutSummary>(
     context: context,
@@ -21,6 +22,7 @@ Future<HealthWorkoutSummary?> showHealthImportSheet(
       return _HealthImportSheet(
         platformIoPort: platformIoPort,
         unitSystem: unitSystem,
+        healthPermissionTimeout: healthPermissionTimeout,
       );
     },
   );
@@ -39,10 +41,12 @@ class _HealthImportSheet extends StatefulWidget {
   const _HealthImportSheet({
     required this.platformIoPort,
     required this.unitSystem,
+    required this.healthPermissionTimeout,
   });
 
   final PlatformIoPort platformIoPort;
   final UnitSystem unitSystem;
+  final Duration healthPermissionTimeout;
 
   @override
   State<_HealthImportSheet> createState() => _HealthImportSheetState();
@@ -66,8 +70,9 @@ class _HealthImportSheetState extends State<_HealthImportSheet> {
     });
 
     try {
-      final availability =
-          await widget.platformIoPort.checkHealthAvailability();
+      final availability = await widget.platformIoPort
+          .checkHealthAvailability()
+          .timeout(const Duration(seconds: 35));
       if (!mounted) return;
 
       switch (availability) {
@@ -81,8 +86,9 @@ class _HealthImportSheetState extends State<_HealthImportSheet> {
           break;
       }
 
-      final permission =
-          await widget.platformIoPort.requestHealthPermissions();
+      final permission = await widget.platformIoPort
+          .requestHealthPermissions()
+          .timeout(widget.healthPermissionTimeout);
       if (!mounted) return;
 
       switch (permission) {
@@ -96,7 +102,9 @@ class _HealthImportSheetState extends State<_HealthImportSheet> {
           break;
       }
 
-      final workouts = await widget.platformIoPort.listRecentHealthWorkouts();
+      final workouts = await widget.platformIoPort
+          .listRecentHealthWorkouts()
+          .timeout(const Duration(seconds: 35));
       if (!mounted) return;
 
       setState(() {
@@ -109,6 +117,13 @@ class _HealthImportSheetState extends State<_HealthImportSheet> {
         _errorMessage = 'Could not read on-device Health workouts: $e';
         _stage = _SheetStage.error;
       });
+    } finally {
+      if (mounted && _stage == _SheetStage.loading) {
+        setState(() {
+          _errorMessage ??= 'Could not read on-device Health workouts.';
+          _stage = _SheetStage.error;
+        });
+      }
     }
   }
 

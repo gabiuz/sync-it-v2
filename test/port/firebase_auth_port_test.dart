@@ -218,5 +218,27 @@ void main() {
         expect(fakeAuth.signOutCalls, 1);
       },
     );
+
+    test(
+      'signOut times out stalled GoogleSignIn.signOut and still signs out of Firebase Auth',
+      () async {
+        final fakeGoogle = _FakeGoogleSignIn()
+          ..onSignOut = () => Completer<void>().future;
+        final fakeAuth = _FakeFirebaseAuth();
+        final port = FirebaseAuthPort(
+          firebaseAuth: fakeAuth,
+          googleSignIn: fakeGoogle,
+          timeout: const Duration(milliseconds: 50),
+        );
+
+        final sw = Stopwatch()..start();
+        await port.signOut();
+        sw.stop();
+
+        expect(sw.elapsed, lessThan(const Duration(seconds: 1)));
+        expect(fakeGoogle.signOutCalls, 1);
+        expect(fakeAuth.signOutCalls, 1);
+      },
+    );
   });
 }
