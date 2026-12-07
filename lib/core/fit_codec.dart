@@ -9,6 +9,10 @@ import 'summary_calculator.dart';
 class FitCodec {
   const FitCodec._();
 
+  static const int maxFitBytes = 50 * 1024 * 1024;
+  static const int maxFitTrackpoints = 500000;
+  static const int maxFitLaps = 10000;
+
   static const int _fitEpochUnixSeconds = 631065600; // 1989-12-31T00:00:00Z
   static const double _semicirclesPerDegree = 2147483648.0 / 180.0;
 
@@ -162,10 +166,22 @@ class FitCodec {
     return crc;
   }
 
-  static ParseResult parse(Uint8List bytes, {String? fileName}) {
+  static ParseResult parse(
+    Uint8List bytes, {
+    String? fileName,
+    int maxBytes = maxFitBytes,
+    int maxTrackpoints = maxFitTrackpoints,
+    int maxLaps = maxFitLaps,
+  }) {
     if (bytes.isEmpty) {
       throw const ActivityParseException(
         'The selected FIT file is empty. Choose a valid FIT activity file.',
+      );
+    }
+
+    if (bytes.length > maxBytes) {
+      throw const ActivityParseException(
+        'The selected FIT file exceeds the 50 MB size limit.',
       );
     }
 
@@ -211,6 +227,11 @@ class FitCodec {
     }
 
     final dataSize = bd.getUint32(4, Endian.little);
+    if (dataSize > maxBytes) {
+      throw const ActivityParseException(
+        'The selected FIT file exceeds the 50 MB size limit.',
+      );
+    }
     final expectedTotalLength = headerSize + dataSize + 2;
     if (bytes.length < expectedTotalLength) {
       throw ActivityParseException(
@@ -247,6 +268,60 @@ class FitCodec {
     var offset = headerSize;
     final dataEnd = headerSize + dataSize;
 
+    void handleTimestamp(int ts) => lastTimestampSec = ts;
+
+    void handleRecord(Trackpoint pt, bool droppedZeroHr, int unknownFields) {
+      if (rawPoints.length >= maxTrackpoints) {
+        throw ActivityParseException(
+          'This FIT file exceeds the maximum supported trackpoint limit ($maxTrackpoints).',
+        );
+      }
+      rawPoints.add(pt);
+      if (droppedZeroHr) zeroHrCount++;
+      unsupportedExtensionCount += unknownFields;
+    }
+
+    void handleLap(Lap lap, int unknownFields) {
+      if (parsedLaps.length >= maxLaps) {
+        throw ActivityParseException(
+          'This FIT file exceeds the maximum supported lap limit ($maxLaps).',
+        );
+      }
+      parsedLaps.add(lap);
+      unsupportedExtensionCount += unknownFields;
+    }
+
+    void handleSession(SportType sport, int? cals, int unknownFields) {
+      sessionSport ??= sport;
+      sessionCalories ??= cals;
+      unsupportedExtensionCount += unknownFields;
+    }
+
+    void handleSport(SportType sport, String? name) {
+      sessionSport ??= sport;
+      if (name != null && name.isNotEmpty) sportName ??= name;
+    }
+
+    void handleFileId(int? mfg, int? prod, String? prodName) {
+      fileManufacturer ??= mfg;
+      fileProduct ??= prod;
+      if (prodName != null && prodName.isNotEmpty) {
+        fileProductName ??= prodName;
+      }
+    }
+
+    void handleDeviceInfo(int? mfg, int? prod, String? prodName) {
+      deviceManufacturer ??= mfg;
+      deviceProduct ??= prod;
+      if (prodName != null && prodName.isNotEmpty) {
+        deviceProductName ??= prodName;
+      }
+    }
+
+    void handleUnsupportedExtension(int count) {
+      unsupportedExtensionCount += count;
+    }
+
     while (offset < dataEnd) {
       final recordHeader = bytes[offset++];
       final isCompressedTimestamp = (recordHeader & 0x80) != 0;
@@ -276,42 +351,14 @@ class FitCodec {
           dataEnd: dataEnd,
           def: def,
           compressedTimestampSec: lastTimestampSec,
-          onTimestamp: (ts) => lastTimestampSec = ts,
-          onRecord: (pt, droppedZeroHr, unknownFields) {
-            rawPoints.add(pt);
-            if (droppedZeroHr) zeroHrCount++;
-            unsupportedExtensionCount += unknownFields;
-          },
-          onLap: (lap, unknownFields) {
-            parsedLaps.add(lap);
-            unsupportedExtensionCount += unknownFields;
-          },
-          onSession: (sport, cals, unknownFields) {
-            sessionSport ??= sport;
-            sessionCalories ??= cals;
-            unsupportedExtensionCount += unknownFields;
-          },
-          onSport: (sport, name) {
-            sessionSport ??= sport;
-            if (name != null && name.isNotEmpty) sportName ??= name;
-          },
-          onFileId: (mfg, prod, prodName) {
-            fileManufacturer ??= mfg;
-            fileProduct ??= prod;
-            if (prodName != null && prodName.isNotEmpty) {
-              fileProductName ??= prodName;
-            }
-          },
-          onDeviceInfo: (mfg, prod, prodName) {
-            deviceManufacturer ??= mfg;
-            deviceProduct ??= prod;
-            if (prodName != null && prodName.isNotEmpty) {
-              deviceProductName ??= prodName;
-            }
-          },
-          onUnsupportedExtension: (count) {
-            unsupportedExtensionCount += count;
-          },
+          onTimestamp: handleTimestamp,
+          onRecord: handleRecord,
+          onLap: handleLap,
+          onSession: handleSession,
+          onSport: handleSport,
+          onFileId: handleFileId,
+          onDeviceInfo: handleDeviceInfo,
+          onUnsupportedExtension: handleUnsupportedExtension,
         );
         continue;
       }
@@ -388,42 +435,14 @@ class FitCodec {
           dataEnd: dataEnd,
           def: def,
           compressedTimestampSec: null,
-          onTimestamp: (ts) => lastTimestampSec = ts,
-          onRecord: (pt, droppedZeroHr, unknownFields) {
-            rawPoints.add(pt);
-            if (droppedZeroHr) zeroHrCount++;
-            unsupportedExtensionCount += unknownFields;
-          },
-          onLap: (lap, unknownFields) {
-            parsedLaps.add(lap);
-            unsupportedExtensionCount += unknownFields;
-          },
-          onSession: (sport, cals, unknownFields) {
-            sessionSport ??= sport;
-            sessionCalories ??= cals;
-            unsupportedExtensionCount += unknownFields;
-          },
-          onSport: (sport, name) {
-            sessionSport ??= sport;
-            if (name != null && name.isNotEmpty) sportName ??= name;
-          },
-          onFileId: (mfg, prod, prodName) {
-            fileManufacturer ??= mfg;
-            fileProduct ??= prod;
-            if (prodName != null && prodName.isNotEmpty) {
-              fileProductName ??= prodName;
-            }
-          },
-          onDeviceInfo: (mfg, prod, prodName) {
-            deviceManufacturer ??= mfg;
-            deviceProduct ??= prod;
-            if (prodName != null && prodName.isNotEmpty) {
-              deviceProductName ??= prodName;
-            }
-          },
-          onUnsupportedExtension: (count) {
-            unsupportedExtensionCount += count;
-          },
+          onTimestamp: handleTimestamp,
+          onRecord: handleRecord,
+          onLap: handleLap,
+          onSession: handleSession,
+          onSport: handleSport,
+          onFileId: handleFileId,
+          onDeviceInfo: handleDeviceInfo,
+          onUnsupportedExtension: handleUnsupportedExtension,
         );
       }
     }

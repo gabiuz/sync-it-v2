@@ -2,60 +2,197 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/core/fit_codec.dart';
 
 void main() {
   group('CoreEngine FIT Seam', () {
-    test('rejects empty, truncated, invalid-magic, and bad-CRC FIT files with actionable errors', () {
+    test('rejects empty, truncated, invalid-magic, bad-CRC, and oversized FIT files with actionable errors', () {
+      // Build a valid exported FIT payload containing Trackpoints and Laps.
+      final t0 = DateTime.utc(2026, 11, 19, 6, 30, 0);
+      final t1 = DateTime.utc(2026, 11, 19, 6, 30, 30);
+      final t2 = DateTime.utc(2026, 11, 19, 6, 31, 0);
+      final validActivity = Activity(
+        title: 'Negative Contract Test',
+        description: '',
+        sportType: SportType.running,
+        trackpoints: [
+          Trackpoint(
+            timestamp: t0,
+            latitude: 14.5995,
+            longitude: 120.9842,
+            elevationMeters: 10.0,
+          ),
+          Trackpoint(
+            timestamp: t1,
+            latitude: 14.6004,
+            longitude: 120.9842,
+            elevationMeters: 12.0,
+          ),
+          Trackpoint(
+            timestamp: t2,
+            latitude: 14.6013,
+            longitude: 120.9842,
+            elevationMeters: 14.0,
+          ),
+        ],
+        laps: [
+          Lap(startTime: t0, endTime: t1, distanceMeters: 100.0),
+          Lap(startTime: t1, endTime: t2, distanceMeters: 100.0),
+        ],
+        availableChannels: const {Channel.gps, Channel.elevation},
+      );
+      final validBytes = CoreEngine.exportFit(
+        validActivity,
+        const ActivityEdit(),
+      ).bytes;
+
       // 1. Empty bytes
       expect(
         () => CoreEngine.parseFit(Uint8List(0)),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('empty'),
+          ),
+        ),
       );
 
-      // 2. Truncated header (< 12 bytes)
+      // 2. Truncated header (< 14 bytes)
       expect(
         () => CoreEngine.parseFit(Uint8List.fromList([14, 0x20, 0x54, 0x08])),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('Truncated'), contains('header is incomplete')),
+          ),
+        ),
       );
 
-      // 3. Invalid magic (not ".FIT")
-      final badMagic = Uint8List.fromList([
-        14, 0x20, 0x54, 0x08, // headerSize, protocol, profile
-        0, 0, 0, 0, // dataSize = 0
-        0x42, 0x41, 0x44, 0x21, // "BAD!"
-        0, 0, // header CRC
-        0, 0, // file CRC
-      ]);
+      // 3. Invalid magic (mutate only signature bytes 8..11 on a valid FIT payload)
+      final badMagic = Uint8List.fromList(validBytes);
+      badMagic[8] = 0x42; // 'B'
+      badMagic[9] = 0x41; // 'A'
+      badMagic[10] = 0x44; // 'D'
+      badMagic[11] = 0x21; // '!'
       expect(
         () => CoreEngine.parseFit(badMagic),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('.FIT'),
+          ),
+        ),
       );
 
-      // 4. Truncated payload (dataSize says 100, but file ends early)
-      final truncatedPayload = Uint8List.fromList([
-        14, 0x20, 0x54, 0x08,
-        100, 0, 0, 0, // dataSize = 100
-        0x2E, 0x46, 0x49, 0x54, // ".FIT"
-        0, 0,
-        0, 0,
-      ]);
+      // 4. Truncated payload (valid FIT payload cut short before dataEnd)
+      final truncatedPayload = Uint8List.sublistView(
+        validBytes,
+        0,
+        validBytes.length - 10,
+      );
       expect(
         () => CoreEngine.parseFit(truncatedPayload),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('Truncated'),
+          ),
+        ),
       );
 
-      // 5. Valid header + 0-byte payload, but corrupted trailing CRC-16
-      final badCrc = Uint8List.fromList([
-        14, 0x20, 0x54, 0x08,
-        0, 0, 0, 0, // dataSize = 0
-        0x2E, 0x46, 0x49, 0x54, // ".FIT"
-        0, 0,
-        0xFF, 0xFF, // wrong file CRC
-      ]);
+      // 5. Corrupted trailing CRC-16 (mutate only final 2 CRC bytes on a valid FIT payload)
+      final badCrc = Uint8List.fromList(validBytes);
+      badCrc[badCrc.length - 1] ^= 0xFF;
+      badCrc[badCrc.length - 2] ^= 0xFF;
       expect(
         () => CoreEngine.parseFit(badCrc),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('CRC'),
+          ),
+        ),
       );
+
+      // 6. Oversized byte buffer (maxBytes bound)
+      expect(
+        () => FitCodec.parse(validBytes, maxBytes: 16),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('50 MB'),
+          ),
+        ),
+      );
+
+      // 7. Header dataSize exceeding FitCodec.maxFitBytes (rejected before allocation/decoding)
+      final oversizedHeader = Uint8List(16);
+      oversizedHeader[0] = 14;
+      oversizedHeader[1] = 0x20;
+      oversizedHeader[2] = 0x54;
+      oversizedHeader[3] = 0x08;
+      ByteData.sublistView(oversizedHeader).setUint32(
+        4,
+        FitCodec.maxFitBytes + 1,
+        Endian.little,
+      );
+      oversizedHeader[8] = 0x2E;
+      oversizedHeader[9] = 0x46;
+      oversizedHeader[10] = 0x49;
+      oversizedHeader[11] = 0x54;
+      expect(
+        () => CoreEngine.parseFit(oversizedHeader),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('50 MB'),
+          ),
+        ),
+      );
+
+      // 8. Trackpoint limit exceeded
+      expect(
+        () => FitCodec.parse(validBytes, maxTrackpoints: 2),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('trackpoint limit'),
+          ),
+        ),
+      );
+      expect(
+        FitCodec.parse(validBytes, maxTrackpoints: 3).activity.trackpoints,
+        hasLength(3),
+      );
+
+      // 9. Lap limit exceeded
+      expect(
+        () => FitCodec.parse(validBytes, maxLaps: 1),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('lap limit'),
+          ),
+        ),
+      );
+      expect(
+        FitCodec.parse(validBytes, maxLaps: 2).activity.laps,
+        hasLength(2),
+      );
+
+      // 10. Default FIT bounds constants
+      expect(FitCodec.maxFitBytes, 50 * 1024 * 1024);
+      expect(FitCodec.maxFitTrackpoints, 500000);
+      expect(FitCodec.maxFitLaps, 10000);
     });
 
     test('round-trips Activity with all standard channels, laps, calories, and device info through FIT', () async {

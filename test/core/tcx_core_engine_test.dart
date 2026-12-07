@@ -11,22 +11,46 @@ void main() {
     test('rejects empty, non-UTF8, malformed XML, and trackpoint-less TCX files with actionable errors', () {
       expect(
         () => CoreEngine.parseTcx(Uint8List(0)),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('empty'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(Uint8List.fromList([0xFF, 0xFE, 0x80])),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('UTF-8'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(_utf8('<TrainingCenterDatabase><unclosed>')),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('Corrupted TCX XML file'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(_utf8('<?xml version="1.0"?><gpx/>')),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('TrainingCenterDatabase'),
+          ),
+        ),
       );
 
       expect(
@@ -36,7 +60,13 @@ void main() {
   <Activities/>
 </TrainingCenterDatabase>'''),
         ),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('<Activity>'),
+          ),
+        ),
       );
 
       expect(
@@ -53,7 +83,13 @@ void main() {
   </Activities>
 </TrainingCenterDatabase>'''),
         ),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('trackpoint'),
+          ),
+        ),
       );
     });
 
