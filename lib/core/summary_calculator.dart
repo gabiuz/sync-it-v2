@@ -195,29 +195,7 @@ class SummaryCalculator {
     if (points.isEmpty) return activity;
 
     final safeTarget = math.max(0.0, targetDistanceMeters);
-    final baseDistances = List<double>.filled(points.length, 0.0);
-    var cumulative = 0.0;
-    Trackpoint? prevGps;
-
-    for (var i = 0; i < points.length; i++) {
-      final pt = points[i];
-      if (pt.latitude != null && pt.longitude != null) {
-        if (prevGps != null) {
-          cumulative += haversineMeters(
-            prevGps.latitude!,
-            prevGps.longitude!,
-            pt.latitude!,
-            pt.longitude!,
-          );
-        }
-        prevGps = pt;
-      }
-      if (pt.cumulativeDistanceMeters != null) {
-        cumulative = math.max(cumulative, pt.cumulativeDistanceMeters!);
-      }
-      baseDistances[i] =
-          pt.cumulativeDistanceMeters ?? cumulative;
-    }
+    final baseDistances = _resolveEffectiveCumulativeDistances(points);
 
     final scaledPoints = _scalePointsByBaseDistances(
       points,
@@ -389,12 +367,180 @@ class SummaryCalculator {
     return scaledPoints;
   }
 
-  /// Applies metadata edits, Distance Override, and Channel stripping to
-  /// [activity] without mutating the input.
+  /// Returns a new [Activity] with elevation scaled to [targetGainMeters]
+  /// and/or shifted by [offsetMeters] without mutating the input [activity].
+  static Activity applyElevationOverride(
+    Activity activity, {
+    double? targetGainMeters,
+    double? offsetMeters,
+  }) {
+    final safeTargetGain = (targetGainMeters != null &&
+            targetGainMeters.isFinite &&
+            targetGainMeters >= 0)
+        ? targetGainMeters
+        : null;
+    final safeOffset =
+        (offsetMeters != null && offsetMeters.isFinite) ? offsetMeters : null;
+
+    if (safeTargetGain == null && (safeOffset == null || safeOffset == 0.0)) {
+      return activity;
+    }
+
+    final points = activity.trackpoints;
+    if (points.isEmpty) return activity;
+
+    double? firstEle;
+    double? prevEle;
+    var sourceGain = 0.0;
+    for (final pt in points) {
+      final ele = pt.elevationMeters;
+      if (ele != null) {
+        firstEle ??= ele;
+        if (prevEle != null && ele > prevEle) {
+          sourceGain += ele - prevEle;
+        }
+        prevEle = ele;
+      }
+    }
+
+    List<double>? syntheticProgress;
+    if (safeTargetGain != null && sourceGain == 0.0 && safeTargetGain > 0.0) {
+      syntheticProgress = _computeNormalizedProgress(points);
+    }
+
+    final updatedPoints = <Trackpoint>[];
+    var hasElevation = false;
+    for (var i = 0; i < points.length; i++) {
+      final pt = points[i];
+      var newEle = pt.elevationMeters;
+
+      if (safeTargetGain != null) {
+        if (sourceGain > 0.0) {
+          if (newEle != null) {
+            newEle =
+                firstEle! + (newEle - firstEle) * (safeTargetGain / sourceGain);
+          }
+        } else if (safeTargetGain == 0.0) {
+          newEle = firstEle ?? 0.0;
+        } else {
+          newEle = safeTargetGain * syntheticProgress![i];
+        }
+      }
+
+      if (safeOffset != null) {
+        if (newEle != null) {
+          newEle += safeOffset;
+        } else if (firstEle == null && safeTargetGain == null) {
+          newEle = safeOffset;
+        }
+      }
+
+      if (newEle != null) {
+        hasElevation = true;
+      }
+
+      updatedPoints.add(
+        Trackpoint(
+          timestamp: pt.timestamp,
+          latitude: pt.latitude,
+          longitude: pt.longitude,
+          elevationMeters: newEle,
+          cumulativeDistanceMeters: pt.cumulativeDistanceMeters,
+          heartRateBpm: pt.heartRateBpm,
+          cadenceRpm: pt.cadenceRpm,
+          powerWatts: pt.powerWatts,
+          temperatureCelsius: pt.temperatureCelsius,
+        ),
+      );
+    }
+
+    final channels = {...activity.availableChannels};
+    if (hasElevation) {
+      channels.add(Channel.elevation);
+    }
+
+    return activity.copyWith(
+      trackpoints: updatedPoints,
+      availableChannels: channels,
+    );
+  }
+
+  static List<double> _resolveEffectiveCumulativeDistances(
+    List<Trackpoint> points,
+  ) {
+    final baseDistances = List<double>.filled(points.length, 0.0);
+    var cumulative = 0.0;
+    Trackpoint? prevGps;
+
+    for (var i = 0; i < points.length; i++) {
+      final pt = points[i];
+      if (pt.latitude != null && pt.longitude != null) {
+        if (prevGps != null) {
+          cumulative += haversineMeters(
+            prevGps.latitude!,
+            prevGps.longitude!,
+            pt.latitude!,
+            pt.longitude!,
+          );
+        }
+        prevGps = pt;
+      }
+      if (pt.cumulativeDistanceMeters != null) {
+        cumulative = math.max(cumulative, pt.cumulativeDistanceMeters!);
+      }
+      baseDistances[i] = pt.cumulativeDistanceMeters ?? cumulative;
+    }
+    return baseDistances;
+  }
+
+  static List<double> _computeNormalizedProgress(List<Trackpoint> points) {
+    if (points.length <= 1) {
+      return List<double>.filled(points.length, 0.0);
+    }
+    final distances = _resolveEffectiveCumulativeDistances(points);
+    final startDist = distances.first;
+    final totalDist = distances.last - startDist;
+    if (totalDist > 0) {
+      return [
+        for (final d in distances)
+          math.max(0.0, math.min(1.0, (d - startDist) / totalDist)),
+      ];
+    }
+
+    final origin = points.first.timestamp;
+    final totalDurationMs = points.last.timestamp.difference(origin).inMilliseconds;
+    if (totalDurationMs > 0) {
+      return [
+        for (final pt in points)
+          math.max(
+            0.0,
+            math.min(
+              1.0,
+              pt.timestamp.difference(origin).inMilliseconds / totalDurationMs,
+            ),
+          ),
+      ];
+    }
+
+    return [
+      for (var i = 0; i < points.length; i++) i / (points.length - 1),
+    ];
+  }
+
+  /// Applies metadata edits, Distance Override, Elevation Override, and Channel
+  /// stripping to [activity] without mutating the input.
   static Activity applyEdits(Activity activity, ActivityEdit edit) {
-    final baseActivity = edit.distanceOverrideMeters != null
+    var baseActivity = edit.distanceOverrideMeters != null
         ? applyDistanceOverride(activity, edit.distanceOverrideMeters)
         : activity;
+
+    if (edit.hasActiveElevationOverride) {
+      baseActivity = applyElevationOverride(
+        baseActivity,
+        targetGainMeters: edit.elevationGainOverrideMeters,
+        offsetMeters: edit.elevationOffsetMeters,
+      );
+    }
 
     final stripped = edit.strippedChannels;
     final stripGps = stripped.contains(StrippableChannel.gps);

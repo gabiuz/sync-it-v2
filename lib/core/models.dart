@@ -290,6 +290,119 @@ class DistanceDiagnostics {
   final double? nudgeTargetDisplayValue;
 }
 
+/// Mode for overriding workout pace.
+enum PaceOverrideMode {
+  overall,
+  perSplit,
+}
+
+/// Non-destructive pace override configuration stored in canonical metric units
+/// (seconds per kilometer, meters per split).
+class PaceOverride {
+  const PaceOverride({
+    this.mode = PaceOverrideMode.overall,
+    this.overallPaceSecondsPerKm,
+    this.splitPacesSecondsPerKm = const {},
+    this.splitLengthMeters = metricSplitLengthMeters,
+  });
+
+  static const double metricSplitLengthMeters = 1000.0;
+  static const double imperialSplitLengthMeters = 1609.344;
+
+  final PaceOverrideMode mode;
+  final double? overallPaceSecondsPerKm;
+  final Map<int, double> splitPacesSecondsPerKm;
+  final double splitLengthMeters;
+
+  bool get isActive {
+    if (mode == PaceOverrideMode.overall) {
+      return overallPaceSecondsPerKm != null &&
+          overallPaceSecondsPerKm!.isFinite &&
+          overallPaceSecondsPerKm! > 0;
+    }
+    if (!splitLengthMeters.isFinite || splitLengthMeters <= 0) {
+      return false;
+    }
+    return splitPacesSecondsPerKm.values.any(
+      (pace) => pace.isFinite && pace > 0,
+    );
+  }
+
+  PaceOverride copyWith({
+    PaceOverrideMode? mode,
+    double? overallPaceSecondsPerKm,
+    bool clearOverallPace = false,
+    Map<int, double>? splitPacesSecondsPerKm,
+    double? splitLengthMeters,
+  }) {
+    return PaceOverride(
+      mode: mode ?? this.mode,
+      overallPaceSecondsPerKm: clearOverallPace
+          ? null
+          : (overallPaceSecondsPerKm ?? this.overallPaceSecondsPerKm),
+      splitPacesSecondsPerKm:
+          splitPacesSecondsPerKm ?? this.splitPacesSecondsPerKm,
+      splitLengthMeters: splitLengthMeters ?? this.splitLengthMeters,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PaceOverride) return false;
+    return mode == other.mode &&
+        overallPaceSecondsPerKm == other.overallPaceSecondsPerKm &&
+        splitLengthMeters == other.splitLengthMeters &&
+        _mapEquals(splitPacesSecondsPerKm, other.splitPacesSecondsPerKm);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        mode,
+        overallPaceSecondsPerKm,
+        splitLengthMeters,
+        Object.hashAllUnordered(
+          splitPacesSecondsPerKm.entries.map(
+            (entry) => Object.hash(entry.key, entry.value),
+          ),
+        ),
+      );
+
+  static bool _mapEquals(Map<int, double> a, Map<int, double> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (!b.containsKey(entry.key) || b[entry.key] != entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// A single distance split row for Pace Override inspection and editing.
+class PaceSplit {
+  const PaceSplit({
+    required this.index,
+    required this.startDistanceMeters,
+    required this.endDistanceMeters,
+    required this.distanceMeters,
+    this.sourcePaceSecondsPerKm,
+    this.effectivePaceSecondsPerKm,
+    this.isOverridden = false,
+    this.isPartial = false,
+  });
+
+  final int index;
+  final double startDistanceMeters;
+  final double endDistanceMeters;
+  final double distanceMeters;
+  final double? sourcePaceSecondsPerKm;
+  final double? effectivePaceSecondsPerKm;
+  final bool isOverridden;
+  final bool isPartial;
+}
+
 /// User edits applied when producing an Export File.
 class ActivityEdit {
   const ActivityEdit({
@@ -297,6 +410,9 @@ class ActivityEdit {
     this.description,
     this.sportType,
     this.distanceOverrideMeters,
+    this.elevationGainOverrideMeters,
+    this.elevationOffsetMeters,
+    this.paceOverride,
     this.caloriesOverride,
     this.clearCalories = false,
     this.deviceInfoOverride,
@@ -308,11 +424,65 @@ class ActivityEdit {
   final String? description;
   final SportType? sportType;
   final double? distanceOverrideMeters;
+  final double? elevationGainOverrideMeters;
+  final double? elevationOffsetMeters;
+  final PaceOverride? paceOverride;
   final int? caloriesOverride;
   final bool clearCalories;
   final String? deviceInfoOverride;
   final bool clearDeviceInfo;
   final Set<StrippableChannel> strippedChannels;
+
+  bool get hasActiveElevationOverride =>
+      (elevationGainOverrideMeters != null &&
+          elevationGainOverrideMeters!.isFinite &&
+          elevationGainOverrideMeters! >= 0) ||
+      (elevationOffsetMeters != null &&
+          elevationOffsetMeters!.isFinite &&
+          elevationOffsetMeters! != 0.0);
+
+  bool get hasActivePaceOverride => paceOverride?.isActive ?? false;
+
+  ActivityEdit copyWith({
+    String? title,
+    String? description,
+    SportType? sportType,
+    double? distanceOverrideMeters,
+    bool clearDistanceOverride = false,
+    double? elevationGainOverrideMeters,
+    bool clearElevationGainOverride = false,
+    double? elevationOffsetMeters,
+    bool clearElevationOffset = false,
+    PaceOverride? paceOverride,
+    bool clearPaceOverride = false,
+    int? caloriesOverride,
+    bool? clearCalories,
+    String? deviceInfoOverride,
+    bool? clearDeviceInfo,
+    Set<StrippableChannel>? strippedChannels,
+  }) {
+    return ActivityEdit(
+      title: title ?? this.title,
+      description: description ?? this.description,
+      sportType: sportType ?? this.sportType,
+      distanceOverrideMeters: clearDistanceOverride
+          ? null
+          : (distanceOverrideMeters ?? this.distanceOverrideMeters),
+      elevationGainOverrideMeters: clearElevationGainOverride
+          ? null
+          : (elevationGainOverrideMeters ?? this.elevationGainOverrideMeters),
+      elevationOffsetMeters: clearElevationOffset
+          ? null
+          : (elevationOffsetMeters ?? this.elevationOffsetMeters),
+      paceOverride:
+          clearPaceOverride ? null : (paceOverride ?? this.paceOverride),
+      caloriesOverride: caloriesOverride ?? this.caloriesOverride,
+      clearCalories: clearCalories ?? this.clearCalories,
+      deviceInfoOverride: deviceInfoOverride ?? this.deviceInfoOverride,
+      clearDeviceInfo: clearDeviceInfo ?? this.clearDeviceInfo,
+      strippedChannels: strippedChannels ?? this.strippedChannels,
+    );
+  }
 }
 
 /// Result returned by parsing a Source File.

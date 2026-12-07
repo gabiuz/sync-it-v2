@@ -175,6 +175,17 @@ class CoreEngine {
     );
   }
 
+  /// Applies [edit] (metadata, Distance Override, Elevation Override, and
+  /// Channel stripping) to [activity] without mutating the input.
+  static Activity applyEdits(Activity activity, ActivityEdit edit) {
+    return SummaryCalculator.applyEdits(activity, edit);
+  }
+
+  /// Computes canonical [ActivitySummary] metrics for [activity].
+  static ActivitySummary computeSummary(Activity activity) {
+    return SummaryCalculator.compute(activity);
+  }
+
   /// Evaluates format-specific lossy-export and blocking warnings for
   /// [activity] with [edit] applied under [format].
   static List<ExportWarning> analyzeExportWarnings(
