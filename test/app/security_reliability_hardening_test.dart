@@ -102,6 +102,12 @@ class _HardeningFakePort
 
   Object? deleteSessionFilesError;
   Object? clearAllFilesError;
+  Object? saveExportFileError;
+  Object? shareExportFileError;
+  Object? copyToClipboardError;
+  Object? launchExternalUrlError;
+  Object? isMapTilesAvailableError;
+  bool stallReadHealthBiometrics = false;
 
   @override
   Future<String?> readAppPreferences() async {
@@ -203,22 +209,45 @@ class _HardeningFakePort
   Future<bool> saveExportFile({
     required String suggestedFileName,
     required Uint8List bytes,
-  }) async => true;
+  }) async {
+    if (saveExportFileError != null) {
+      throw saveExportFileError!;
+    }
+    return true;
+  }
 
   @override
   Future<void> shareExportFile({
     required String fileName,
     required Uint8List bytes,
-  }) async {}
+  }) async {
+    if (shareExportFileError != null) {
+      throw shareExportFileError!;
+    }
+  }
 
   @override
-  Future<bool> isMapTilesAvailable() async => false;
+  Future<bool> isMapTilesAvailable() async {
+    if (isMapTilesAvailableError != null) {
+      throw isMapTilesAvailableError!;
+    }
+    return false;
+  }
 
   @override
-  Future<void> copyToClipboard(String text) async {}
+  Future<void> copyToClipboard(String text) async {
+    if (copyToClipboardError != null) {
+      throw copyToClipboardError!;
+    }
+  }
 
   @override
-  Future<bool> launchExternalUrl(Uri url) async => true;
+  Future<bool> launchExternalUrl(Uri url) async {
+    if (launchExternalUrlError != null) {
+      throw launchExternalUrlError!;
+    }
+    return true;
+  }
 
   @override
   Future<HealthPlatformAvailability> checkHealthAvailability() async =>
@@ -252,9 +281,13 @@ class _HardeningFakePort
     required DateTime startTime,
     required DateTime endTime,
     Duration edgeTolerance = const Duration(seconds: 30),
-  }) async =>
-      biometricsPayload ??
-      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
+  }) async {
+    if (stallReadHealthBiometrics) {
+      return Completer<HealthBiometricsPayload>().future;
+    }
+    return biometricsPayload ??
+        HealthBiometricsPayload(startTime: startTime, endTime: endTime);
+  }
 }
 
 class _ControllableAuthPort implements AuthPort {
@@ -647,6 +680,502 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('Account session'), findsOneWidget);
+      },
+    );
+  });
+
+  group('WorkbenchScreen reliability hardening', () {
+    testWidgets(
+      'Debounced edit flushes immediately on lifecycle pause and on dispose',
+      (tester) async {
+        final parsed = CoreEngine.parseGpx(
+          _utf8(_runGpx),
+          fileName: 'run.gpx',
+        );
+        final fakePort = _HardeningFakePort();
+        final snapshots = <WorkbenchSessionSnapshot>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              initialResult: parsed,
+              sourceFileName: 'run.gpx',
+              platformIoPort: fakePort,
+              onClose: () {},
+              onSessionEdited: snapshots.add,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Edit & Channels tab.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Edit Activity title and trigger lifecycle pause before 300 ms debounce.
+        await tester.enterText(
+          find.byKey(const Key('edit-title-field')),
+          'Paused Title',
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(snapshots, isEmpty);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+
+        expect(snapshots, hasLength(1));
+        expect(snapshots.last.title, 'Paused Title');
+
+        // Resume cleanly via hidden -> inactive -> resumed, make another debounced edit, and dispose Workbench before 300 ms.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.hidden,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+
+        await tester.enterText(
+          find.byKey(const Key('edit-title-field')),
+          'Disposed Title',
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(snapshots, hasLength(1));
+
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pump();
+
+        expect(snapshots, hasLength(2));
+        expect(snapshots.last.title, 'Disposed Title');
+      },
+    );
+
+    testWidgets(
+      'Out-of-order blend and stitch config updates discard stale isolate results',
+      (tester) async {
+        // 1. Blend out-of-order guard.
+        final parsedA = CoreEngine.parseGpx(
+          _utf8(_runGpx),
+          fileName: 'run_a.gpx',
+        );
+        final parsedB = CoreEngine.parseGpx(
+          _utf8(_bareHuaweiGpx),
+          fileName: 'run_b.gpx',
+        );
+        final blendSources = [
+          BlendSource(id: 'src-a', fileName: 'run_a.gpx', activity: parsedA.activity),
+          BlendSource(id: 'src-b', fileName: 'run_b.gpx', activity: parsedB.activity),
+        ];
+        final initialBlendConfig = BlendConfiguration(
+          baseSourceId: 'src-a',
+          sportTypeSourceId: 'src-a',
+        );
+        final initialBlended = CoreEngine.blendActivities(
+          blendSources,
+          initialBlendConfig,
+        );
+
+        final blendCall1 = Completer<ParseResult>();
+        final blendCall2 = Completer<ParseResult>();
+        var blendCallCount = 0;
+        final blendSnapshots = <WorkbenchSessionSnapshot>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              initialResult: initialBlended,
+              sourceFileName: 'Blended',
+              platformIoPort: _HardeningFakePort(),
+              onClose: () {},
+              blendSources: blendSources,
+              initialBlendConfig: initialBlendConfig,
+              onSessionEdited: blendSnapshots.add,
+              blendRunner: (sources, config) {
+                blendCallCount++;
+                return blendCallCount == 1
+                    ? blendCall1.future
+                    : blendCall2.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Trigger blend update #1 (switch sport source to src-b).
+        final sportDropdown = find.byKey(const Key('blend-meta-sport-dropdown'));
+        await tester.scrollUntilVisible(
+          sportDropdown,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('edit-tab-list')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(sportDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.textContaining('run_b.gpx').last);
+        await tester.pump();
+        expect(blendCallCount, 1);
+
+        // Trigger blend update #2 before #1 resolves (switch sport source back to src-a).
+        await tester.tap(sportDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.textContaining('run_a.gpx').last);
+        await tester.pump();
+        expect(blendCallCount, 2);
+
+        // Build distinct results for #1 (stale cycling) and #2 (latest hiking).
+        final staleActivity1 = parsedA.activity.copyWith(
+          sportType: SportType.cycling,
+          calories: 111,
+        );
+        final latestActivity2 = parsedA.activity.copyWith(
+          sportType: SportType.hiking,
+          calories: 222,
+        );
+        final staleResult1 = ParseResult(
+          activity: staleActivity1,
+          summary: CoreEngine.computeSummary(staleActivity1),
+          diagnostics: const [],
+        );
+        final latestResult2 = ParseResult(
+          activity: latestActivity2,
+          summary: CoreEngine.computeSummary(latestActivity2),
+          diagnostics: const [],
+        );
+
+        // Resolve #2 FIRST, then resolve stale #1 SECOND.
+        blendCall2.complete(latestResult2);
+        await tester.pumpAndSettle();
+        expect(blendSnapshots, hasLength(1));
+        expect(blendSnapshots.last.sportType, SportType.hiking);
+
+        blendCall1.complete(staleResult1);
+        await tester.pumpAndSettle();
+
+        // Stale update #1 must be discarded; latest update #2 stays active.
+        expect(blendSnapshots, hasLength(1));
+        expect(blendSnapshots.last.sportType, SportType.hiking);
+
+        // 2. Stitch out-of-order guard.
+        final stitchSources = [
+          StitchSource(id: 'part-1', fileName: 'run_a.gpx', activity: parsedA.activity),
+          StitchSource(id: 'part-2', fileName: 'run_b.gpx', activity: parsedB.activity),
+        ];
+        const initialStitchConfig = StitchConfiguration(removeGap: false);
+        final initialStitched = CoreEngine.stitchActivities(
+          stitchSources,
+          initialStitchConfig,
+        );
+
+        final stitchCall1 = Completer<StitchResult>();
+        final stitchCall2 = Completer<StitchResult>();
+        var stitchCallCount = 0;
+        final stitchSnapshots = <WorkbenchSessionSnapshot>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              key: const ValueKey('stitch-workbench'),
+              initialResult: initialStitched.asParseResult,
+              sourceFileName: 'Stitched',
+              platformIoPort: _HardeningFakePort(),
+              onClose: () {},
+              stitchSources: stitchSources,
+              initialStitchParts: initialStitched.parts,
+              initialStitchConfig: initialStitchConfig,
+              onSessionEdited: stitchSnapshots.add,
+              stitchRunner: (sources, config) {
+                stitchCallCount++;
+                return stitchCallCount == 1
+                    ? stitchCall1.future
+                    : stitchCall2.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        final removeGapSwitch = find.byKey(const Key('stitch-remove-gap-switch'));
+        await tester.scrollUntilVisible(
+          removeGapSwitch,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('edit-tab-list')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger stitch update #1 then #2 before #1 resolves.
+        await tester.tap(removeGapSwitch);
+        await tester.pump();
+        expect(stitchCallCount, 1);
+
+        await tester.tap(removeGapSwitch);
+        await tester.pump();
+        expect(stitchCallCount, 2);
+
+        final staleStitch1 = StitchResult(
+          activity: parsedA.activity.copyWith(calories: 111),
+          summary: CoreEngine.computeSummary(
+            parsedA.activity.copyWith(calories: 111),
+          ),
+          diagnostics: const [],
+          parts: initialStitched.parts,
+        );
+        final latestStitch2 = StitchResult(
+          activity: parsedB.activity.copyWith(calories: 222),
+          summary: CoreEngine.computeSummary(
+            parsedB.activity.copyWith(calories: 222),
+          ),
+          diagnostics: const [],
+          parts: initialStitched.parts,
+        );
+
+        stitchCall2.complete(latestStitch2);
+        await tester.pumpAndSettle();
+        expect(stitchSnapshots, hasLength(1));
+        expect(
+          stitchSnapshots.last.distanceMeters,
+          closeTo(latestStitch2.summary.gpsDistanceMeters, 1.0),
+        );
+
+        stitchCall1.complete(staleStitch1);
+        await tester.pumpAndSettle();
+
+        // Stale update #1 must be discarded.
+        expect(stitchSnapshots, hasLength(1));
+        expect(
+          stitchSnapshots.last.distanceMeters,
+          closeTo(latestStitch2.summary.gpsDistanceMeters, 1.0),
+        );
+      },
+    );
+
+    testWidgets(
+      'Save, share, copy, URL launch, and geometry failures surface SnackBar errors without uncaught exceptions',
+      (tester) async {
+        final parsed = CoreEngine.parseGpx(
+          _utf8(_runGpx),
+          fileName: 'run.gpx',
+        );
+        final fakePort = _HardeningFakePort()
+          ..saveExportFileError = StateError('IO failure')
+          ..shareExportFileError = StateError('IO failure')
+          ..copyToClipboardError = StateError('IO failure')
+          ..launchExternalUrlError = StateError('IO failure')
+          ..isMapTilesAvailableError = StateError('IO failure');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              initialResult: parsed,
+              sourceFileName: 'run.gpx',
+              platformIoPort: fakePort,
+              onClose: () {},
+              displayGeometryRunner: (_) async =>
+                  throw StateError('geometry failure'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Geometry failure must not throw uncaught exceptions or spin forever.
+        expect(tester.takeException(), isNull);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byKey(const Key('geometry-load-error-card')), findsOneWidget);
+
+        // Switch to Export tab.
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+
+        // Dismiss any initial SnackBar before testing export actions.
+        ScaffoldMessenger.of(
+          tester.element(find.byType(WorkbenchScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 1. Save failure -> SnackBar shown, no uncaught error, button re-enabled.
+        await tester.tap(find.text('Save FIT'));
+        await _pumpIsolate(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+        final saveButton = tester.widget<FilledButton>(
+          find.ancestor(
+            of: find.text('Save FIT'),
+            matching: find.byType(FilledButton),
+          ),
+        );
+        expect(saveButton.onPressed, isNotNull);
+
+        ScaffoldMessenger.of(
+          tester.element(find.byType(WorkbenchScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 2. Share failure -> SnackBar shown, no uncaught error, button re-enabled.
+        await tester.tap(find.text('Share FIT'));
+        await _pumpIsolate(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+        final shareButton = tester.widget<OutlinedButton>(
+          find.ancestor(
+            of: find.text('Share FIT'),
+            matching: find.byType(OutlinedButton),
+          ),
+        );
+        expect(shareButton.onPressed, isNotNull);
+
+        ScaffoldMessenger.of(
+          tester.element(find.byType(WorkbenchScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 3. Copy Title failure -> SnackBar shown, no uncaught error.
+        final copyTitleBtn = find.byKey(const Key('copy-title-button'));
+        await tester.scrollUntilVisible(
+          copyTitleBtn,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const Key('export-tab-list')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(copyTitleBtn);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+
+        ScaffoldMessenger.of(
+          tester.element(find.byType(WorkbenchScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 4. Copy Description failure -> SnackBar shown, no uncaught error.
+        await tester.tap(find.byKey(const Key('copy-description-button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+
+        ScaffoldMessenger.of(
+          tester.element(find.byType(WorkbenchScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 5. Open Strava Upload Page failure -> SnackBar shown, no uncaught error.
+        await tester.tap(find.byKey(const Key('open-strava-upload-button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Health biometrics pull holds busy state until enrichment completes and times out cleanly',
+      (tester) async {
+        final t0 = DateTime.utc(2026, 11, 20, 6, 0, 0);
+        final parsed = CoreEngine.parseGpx(
+          _utf8(_bareHuaweiGpx),
+          fileName: 'huawei_outdoor_run.gpx',
+        );
+        final enrichCompleter = Completer<void>();
+        var enrichCalled = false;
+        final fakePort = _HardeningFakePort(
+          healthAvailability: HealthPlatformAvailability.available,
+          biometricsPermission: HealthPermissionStatus.granted,
+          biometricsPayload: HealthBiometricsPayload(
+            startTime: t0,
+            endTime: t0.add(const Duration(seconds: 30)),
+            heartRateSamples: [
+              HealthHeartRateSample(timestamp: t0, bpm: 142),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(seconds: 30)),
+                bpm: 166,
+              ),
+            ],
+            totalCalories: 485,
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              initialResult: parsed,
+              sourceFileName: 'huawei_outdoor_run.gpx',
+              platformIoPort: fakePort,
+              onClose: () {},
+              isolateTimeout: const Duration(milliseconds: 50),
+              onActivityEnriched: (_, _) {
+                enrichCalled = true;
+                return enrichCompleter.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final pullBtn = find.byKey(
+          const Key('overview-pull-health-biometrics-button'),
+        );
+        await tester.scrollUntilVisible(
+          pullBtn,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(pullBtn);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 10));
+
+        // While onActivityEnriched is still in flight, pulling state must stay busy.
+        expect(enrichCalled, isTrue);
+        expect(find.text('Pulling from Health...'), findsOneWidget);
+
+        enrichCompleter.complete();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Pulling from Health...'), findsNothing);
+        expect(
+          find.byKey(const Key('health-enrichment-status-message')),
+          findsOneWidget,
+        );
+
+        // Stalled Health read must time out cleanly and re-enable the pull button.
+        fakePort.stallReadHealthBiometrics = true;
+        await tester.ensureVisible(pullBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(pullBtn);
+        await tester.pump();
+        expect(find.text('Pulling from Health...'), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Pulling from Health...'), findsNothing);
+        expect(
+          find.text('Could not pull biometrics from Health. Try again.'),
+          findsOneWidget,
+        );
       },
     );
   });
