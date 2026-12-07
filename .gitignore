@@ -52,3 +52,6 @@ app.*.map.json
 dataconnect/.dataconnect/
 android/app/google-services.json
 ios/Runner/GoogleService-Info.plist
+
+# Local git worktrees
+.worktrees/

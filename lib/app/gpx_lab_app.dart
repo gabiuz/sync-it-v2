@@ -647,16 +647,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
 
     // Preserve full untruncated title & original description in RecentSession.edit
     // because FIT truncates titles to 32 bytes and omits descriptions.
-    final preservedEdit = ActivityEdit(
+    final preservedEdit = snapshot.edit.copyWith(
       title: snapshot.edit.title ?? enrichedActivity.title,
       description: snapshot.edit.description ?? enrichedActivity.description,
-      sportType: snapshot.edit.sportType,
-      distanceOverrideMeters: snapshot.edit.distanceOverrideMeters,
-      caloriesOverride: snapshot.edit.caloriesOverride,
-      clearCalories: snapshot.edit.clearCalories,
-      deviceInfoOverride: snapshot.edit.deviceInfoOverride,
-      clearDeviceInfo: snapshot.edit.clearDeviceInfo,
-      strippedChannels: snapshot.edit.strippedChannels,
     );
 
     final updated = RecentSession(

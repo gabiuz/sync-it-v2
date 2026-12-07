@@ -346,11 +346,18 @@ class RecentSessionStore {
   }
 
   static Map<String, Object?> _editToJson(ActivityEdit edit) {
+    final paceOverride = edit.paceOverride;
     return {
       'title': edit.title,
       'description': edit.description,
       'sportType': edit.sportType?.name,
       'distanceOverrideMeters': edit.distanceOverrideMeters,
+      'elevationGainOverrideMeters': _finiteNonNegativeDouble(
+        edit.elevationGainOverrideMeters,
+      ),
+      'elevationOffsetMeters': _finiteDouble(edit.elevationOffsetMeters),
+      if (paceOverride != null && paceOverride.isActive)
+        'paceOverride': _paceOverrideToJson(paceOverride),
       'caloriesOverride': edit.caloriesOverride,
       'clearCalories': edit.clearCalories,
       'deviceInfoOverride': edit.deviceInfoOverride,
@@ -376,12 +383,88 @@ class RecentSessionStore {
       sportType: _enumByName(SportType.values, raw['sportType']),
       distanceOverrideMeters:
           (raw['distanceOverrideMeters'] as num?)?.toDouble(),
+      elevationGainOverrideMeters: _finiteNonNegativeDouble(
+        raw['elevationGainOverrideMeters'],
+      ),
+      elevationOffsetMeters: _finiteDouble(raw['elevationOffsetMeters']),
+      paceOverride: _paceOverrideFromJson(raw['paceOverride']),
       caloriesOverride: (raw['caloriesOverride'] as num?)?.toInt(),
       clearCalories: raw['clearCalories'] == true,
       deviceInfoOverride: raw['deviceInfoOverride'] as String?,
       clearDeviceInfo: raw['clearDeviceInfo'] == true,
       strippedChannels: Set.unmodifiable(stripped),
     );
+  }
+
+  static Map<String, Object?> _paceOverrideToJson(PaceOverride paceOverride) {
+    final overall = paceOverride.overallPaceSecondsPerKm;
+    final validSplits = <String, double>{
+      for (final entry in paceOverride.splitPacesSecondsPerKm.entries)
+        if (entry.key >= 1 && entry.value.isFinite && entry.value > 0)
+          entry.key.toString(): entry.value,
+    };
+    return {
+      'mode': paceOverride.mode.name,
+      if (overall != null && overall.isFinite && overall > 0)
+        'overallPaceSecondsPerKm': overall,
+      if (validSplits.isNotEmpty) 'splitPacesSecondsPerKm': validSplits,
+      'splitLengthMeters':
+          _finitePositiveDouble(paceOverride.splitLengthMeters) ??
+          PaceOverride.metricSplitLengthMeters,
+    };
+  }
+
+  static PaceOverride? _paceOverrideFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final mode = _enumByName(PaceOverrideMode.values, raw['mode']);
+    if (mode == null) return null;
+
+    final overall = _finitePositiveDouble(raw['overallPaceSecondsPerKm']);
+
+    final splitPaces = <int, double>{};
+    final rawSplits = raw['splitPacesSecondsPerKm'];
+    if (rawSplits is Map) {
+      for (final entry in rawSplits.entries) {
+        final key = entry.key;
+        final splitIndex = key is int
+            ? key
+            : (key is String ? int.tryParse(key) : null);
+        final pace = _finitePositiveDouble(entry.value);
+        if (splitIndex != null && splitIndex >= 1 && pace != null) {
+          splitPaces[splitIndex] = pace;
+        }
+      }
+    }
+
+    final splitLengthMeters =
+        _finitePositiveDouble(raw['splitLengthMeters']) ??
+        PaceOverride.metricSplitLengthMeters;
+
+    final parsed = PaceOverride(
+      mode: mode,
+      overallPaceSecondsPerKm: overall,
+      splitPacesSecondsPerKm: Map.unmodifiable(splitPaces),
+      splitLengthMeters: splitLengthMeters,
+    );
+    return parsed.isActive ? parsed : null;
+  }
+
+  static double? _finiteDouble(Object? raw) {
+    if (raw is! num) return null;
+    final value = raw.toDouble();
+    return value.isFinite ? value : null;
+  }
+
+  static double? _finiteNonNegativeDouble(Object? raw) {
+    final value = _finiteDouble(raw);
+    if (value == null || value < 0) return null;
+    return value;
+  }
+
+  static double? _finitePositiveDouble(Object? raw) {
+    final value = _finiteDouble(raw);
+    if (value == null || value <= 0) return null;
+    return value;
   }
 
   static Map<String, Object?> _blendConfigToJson(BlendConfiguration config) {
