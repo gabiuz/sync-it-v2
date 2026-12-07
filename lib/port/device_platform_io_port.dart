@@ -18,15 +18,22 @@ class DevicePlatformIoPort implements PlatformIoPort {
     this.supportDirectoryProvider,
     this.healthChannelTimeout = const Duration(seconds: 30),
     this.healthAvailabilityTimeout = const Duration(seconds: 10),
+    this.healthPermissionTimeout = const Duration(seconds: 60),
     this.incomingInitialTimeout = const Duration(seconds: 15),
   });
 
   static const int maxSourceFileBytes = 50 * 1024 * 1024; // 50 MB
+  static const int maxBatchSourceBytes = 100 * 1024 * 1024; // 100 MB
   static const int maxMultiPickFiles = 20;
+
+  static final Map<String, Future<void>> _atomicWriteLocks =
+      <String, Future<void>>{};
+  static int _nextTempFileId = 0;
 
   final Future<Directory> Function()? supportDirectoryProvider;
   final Duration healthChannelTimeout;
   final Duration healthAvailabilityTimeout;
+  final Duration healthPermissionTimeout;
   final Duration incomingInitialTimeout;
 
   static const MethodChannel _incomingMethodChannel = MethodChannel(
@@ -120,8 +127,22 @@ class DevicePlatformIoPort implements PlatformIoPort {
       );
     }
     final picked = <PickedSourceFile>[];
+    var totalBytes = 0;
     for (final file in files) {
+      final declaredLength = await file.length();
+      if (declaredLength != null &&
+          totalBytes + declaredLength > maxBatchSourceBytes) {
+        throw StateError(
+          'Selected files exceed the 100 MB total batch size limit.',
+        );
+      }
       final bytes = await _readBoundedBytes(file);
+      totalBytes += bytes.length;
+      if (totalBytes > maxBatchSourceBytes) {
+        throw StateError(
+          'Selected files exceed the 100 MB total batch size limit.',
+        );
+      }
       picked.add(
         PickedSourceFile(
           fileName: file.name,
@@ -146,20 +167,37 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return savedUri != null;
   }
 
+  static String sanitizeExportFileName(String fileName) {
+    var segment = fileName.split(RegExp(r'[/\\]')).last;
+    segment = segment.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
+    while (segment.contains('..')) {
+      segment = segment.replaceAll('..', '');
+    }
+    segment = segment.replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_');
+    segment = segment.replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+    if (segment.isEmpty) {
+      return 'export.gpx';
+    }
+    return segment;
+  }
+
   @override
   Future<void> shareExportFile({
     required String fileName,
     required Uint8List bytes,
   }) async {
+    final safeFileName = sanitizeExportFileName(fileName);
     final tempDir = await getTemporaryDirectory();
-    final tempFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
+    final tempFile = File(
+      '${tempDir.path}${Platform.pathSeparator}$safeFileName',
+    );
     await tempFile.writeAsBytes(bytes, flush: true);
     await SharePlus.instance.share(
       ShareParams(
         files: [
-          XFile(tempFile.path, mimeType: _mimeTypeForFileName(fileName)),
+          XFile(tempFile.path, mimeType: _mimeTypeForFileName(safeFileName)),
         ],
-        subject: fileName,
+        subject: safeFileName,
       ),
     );
   }
@@ -225,17 +263,6 @@ class DevicePlatformIoPort implements PlatformIoPort {
   static IncomingSourceBatch _decodeIncomingBatch(dynamic raw) {
     if (raw is! Map) return const IncomingSourceBatch();
     final files = <PickedSourceFile>[];
-    final rawFiles = raw['files'];
-    if (rawFiles is List) {
-      for (final entry in rawFiles) {
-        if (entry is! Map) continue;
-        final fileName = entry['fileName'];
-        final bytes = entry['bytes'];
-        if (fileName is String && bytes is Uint8List) {
-          files.add(PickedSourceFile(fileName: fileName, bytes: bytes));
-        }
-      }
-    }
     final errors = <String>[];
     final rawErrors = raw['errors'];
     if (rawErrors is List) {
@@ -244,6 +271,32 @@ class DevicePlatformIoPort implements PlatformIoPort {
           errors.add(err);
         }
       }
+    }
+    var totalBytes = 0;
+    var skippedFiles = 0;
+    final rawFiles = raw['files'];
+    if (rawFiles is List) {
+      for (final entry in rawFiles) {
+        if (entry is! Map) continue;
+        final fileName = entry['fileName'];
+        final bytes = entry['bytes'];
+        if (fileName is String && bytes is Uint8List) {
+          if (files.length >= maxMultiPickFiles ||
+              bytes.length > maxSourceFileBytes ||
+              totalBytes + bytes.length > maxBatchSourceBytes) {
+            skippedFiles++;
+            continue;
+          }
+          totalBytes += bytes.length;
+          files.add(PickedSourceFile(fileName: fileName, bytes: bytes));
+        }
+      }
+    }
+    if (skippedFiles > 0) {
+      errors.add(
+        'Skipped $skippedFiles incoming file(s) exceeding batch limits '
+        '(max $maxMultiPickFiles files, 50 MB per file, 100 MB total).',
+      );
     }
     return IncomingSourceBatch(files: files, errors: errors);
   }
@@ -271,7 +324,8 @@ class DevicePlatformIoPort implements PlatformIoPort {
     try {
       if (!await file.exists()) return null;
       return await file.readAsString();
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Platform I/O read failed: ${e.runtimeType}');
       return null;
     }
   }
@@ -281,17 +335,47 @@ class DevicePlatformIoPort implements PlatformIoPort {
     String fileName,
     String json,
   ) async {
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-    final tempFile = File(
-      '${directory.path}${Platform.pathSeparator}$fileName.tmp',
-    );
     final targetFile = File(
       '${directory.path}${Platform.pathSeparator}$fileName',
     );
-    await tempFile.writeAsString(json, flush: true);
-    await tempFile.rename(targetFile.path);
+    final targetPath = Uri.file(targetFile.absolute.path)
+        .normalizePath()
+        .toFilePath();
+    final previous = _atomicWriteLocks[targetPath] ?? Future<void>.value();
+    final completer = Completer<void>();
+    final current = completer.future;
+    _atomicWriteLocks[targetPath] = current;
+
+    try {
+      await previous.catchError((Object _) {});
+      if (!await directory.exists()) {
+        await directory.create(recursive: true);
+      }
+      final tempFile = File(
+        '${directory.path}${Platform.pathSeparator}$fileName.'
+        '${DateTime.now().microsecondsSinceEpoch}.${_nextTempFileId++}.tmp',
+      );
+      try {
+        await tempFile.writeAsString(json, flush: true);
+        await tempFile.rename(targetFile.path);
+      } catch (_) {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (cleanupError) {
+          debugPrint(
+            'Platform I/O temp cleanup failed: ${cleanupError.runtimeType}',
+          );
+        }
+        rethrow;
+      }
+    } finally {
+      if (identical(_atomicWriteLocks[targetPath], current)) {
+        _atomicWriteLocks.remove(targetPath);
+      }
+      completer.complete();
+    }
   }
 
   static String _safePathSegment(String raw) {
@@ -323,10 +407,13 @@ class DevicePlatformIoPort implements PlatformIoPort {
   Future<String?> readAppPreferences() async {
     try {
       final supportDir = await _supportDirectory();
-      return await _readJsonFileOrNull(
-        File('${supportDir.path}${Platform.pathSeparator}app_preferences.json'),
+      final file = File(
+        '${supportDir.path}${Platform.pathSeparator}app_preferences.json',
       );
-    } catch (_) {
+      if (!await file.exists()) return null;
+      return await _readJsonFileOrNull(file);
+    } catch (e) {
+      debugPrint('Platform I/O read failed: ${e.runtimeType}');
       return null;
     }
   }
@@ -372,34 +459,38 @@ class DevicePlatformIoPort implements PlatformIoPort {
       );
       if (!await target.exists()) return null;
       return await target.readAsBytes();
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Platform I/O read failed: ${e.runtimeType}');
       return null;
     }
   }
+
+  static bool _isNotFoundError(FileSystemException e) =>
+      e.osError?.errorCode == 2;
 
   @override
   Future<void> deleteRecentSessionFiles(
     String sessionId, {
     String? accountId,
   }) async {
+    final root = await _recentSessionsRootDir(accountId: accountId);
+    final sessionDir = Directory(
+      '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
+    );
+    if (!await sessionDir.exists()) return;
     try {
-      final root = await _recentSessionsRootDir(accountId: accountId);
-      final sessionDir = Directory(
-        '${root.path}${Platform.pathSeparator}${_safePathSegment(sessionId)}',
-      );
-      if (await sessionDir.exists()) {
-        await sessionDir.delete(recursive: true);
-      }
-    } catch (_) {
-      // Ignore cleanup errors for missing/locked files.
+      await sessionDir.delete(recursive: true);
+    } on FileSystemException catch (e) {
+      if (_isNotFoundError(e)) return;
+      rethrow;
     }
   }
 
   @override
   Future<void> clearAllRecentSessionFiles({String? accountId}) async {
+    final root = await _recentSessionsRootDir(accountId: accountId);
+    if (!await root.exists()) return;
     try {
-      final root = await _recentSessionsRootDir(accountId: accountId);
-      if (!await root.exists()) return;
       final trimmedAccountId = accountId?.trim();
       if (trimmedAccountId != null && trimmedAccountId.isNotEmpty) {
         await root.delete(recursive: true);
@@ -411,10 +502,16 @@ class DevicePlatformIoPort implements PlatformIoPort {
             .where((segment) => segment.isNotEmpty)
             .lastOrNull;
         if (name == 'accounts') continue;
-        await entity.delete(recursive: true);
+        try {
+          await entity.delete(recursive: true);
+        } on FileSystemException catch (e) {
+          if (_isNotFoundError(e)) continue;
+          rethrow;
+        }
       }
-    } catch (_) {
-      // Ignore cleanup errors.
+    } on FileSystemException catch (e) {
+      if (_isNotFoundError(e)) return;
+      rethrow;
     }
   }
 
@@ -451,7 +548,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
 
   Future<HealthPermissionStatus> _invokePermissionRequest(String method) async {
     try {
-      final raw = await _healthMethodChannel.invokeMethod<String>(method);
+      final raw = await _healthMethodChannel
+          .invokeMethod<String>(method)
+          .timeout(healthPermissionTimeout);
       switch (raw) {
         case 'granted':
           return HealthPermissionStatus.granted;
@@ -463,6 +562,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
     } on MissingPluginException {
       return HealthPermissionStatus.unavailable;
     } on PlatformException {
+      return HealthPermissionStatus.denied;
+    } on TimeoutException {
+      debugPrint('Health permission request timed out.');
       return HealthPermissionStatus.denied;
     }
   }

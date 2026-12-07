@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'summary_calculator.dart';
 
 T? _enumByName<T extends Enum>(List<T> values, Object? raw) {
   if (raw is! String) return null;
@@ -322,7 +323,7 @@ class RecentSessionStore {
     }
     if (sources.isEmpty) return null;
 
-    final distanceMeters = (raw['distanceMeters'] as num?)?.toDouble() ?? 0.0;
+    final distanceMeters = _finiteNonNegativeDouble(raw['distanceMeters']) ?? 0.0;
     final durationMs = (raw['durationMs'] as num?)?.toInt() ?? 0;
 
     return RecentSession(
@@ -377,12 +378,18 @@ class RecentSessionStore {
       }
     }
 
+    final rawDistanceOverride =
+        _finiteNonNegativeDouble(raw['distanceOverrideMeters']);
+    final distanceOverrideMeters = rawDistanceOverride != null &&
+            rawDistanceOverride <= SummaryCalculator.maxDistanceOverrideMeters
+        ? rawDistanceOverride
+        : null;
+
     return ActivityEdit(
       title: raw['title'] as String?,
       description: raw['description'] as String?,
       sportType: _enumByName(SportType.values, raw['sportType']),
-      distanceOverrideMeters:
-          (raw['distanceOverrideMeters'] as num?)?.toDouble(),
+      distanceOverrideMeters: distanceOverrideMeters,
       elevationGainOverrideMeters: _finiteNonNegativeDouble(
         raw['elevationGainOverrideMeters'],
       ),
@@ -430,15 +437,20 @@ class RecentSessionStore {
             ? key
             : (key is String ? int.tryParse(key) : null);
         final pace = _finitePositiveDouble(entry.value);
-        if (splitIndex != null && splitIndex >= 1 && pace != null) {
+        if (splitIndex != null &&
+            splitIndex >= 1 &&
+            splitIndex <= PaceOverride.maxPaceSplits &&
+            pace != null) {
           splitPaces[splitIndex] = pace;
         }
       }
     }
 
-    final splitLengthMeters =
-        _finitePositiveDouble(raw['splitLengthMeters']) ??
-        PaceOverride.metricSplitLengthMeters;
+    final rawSplitLength = _finitePositiveDouble(raw['splitLengthMeters']);
+    final splitLengthMeters = (rawSplitLength != null &&
+            rawSplitLength >= PaceOverride.minSplitLengthMeters)
+        ? rawSplitLength
+        : PaceOverride.metricSplitLengthMeters;
 
     final parsed = PaceOverride(
       mode: mode,

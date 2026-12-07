@@ -11,6 +11,7 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
   private let supportedExtensions: Set<String> = ["gpx", "tcx", "fit", "kml"]
   private let maxIncomingFiles = 20
   private let maxIncomingFileBytes = 50 * 1024 * 1024 // 50 MB
+  private let maxBatchBytes = 100 * 1024 * 1024 // 100 MB
   private let initialReadTimeoutSeconds: TimeInterval = 15.0
 
   private let ioQueue = DispatchQueue(label: "com.gabiuz.gpx_lab.incoming_io", qos: .userInitiated)
@@ -104,15 +105,29 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
     let newErrors = (batch["errors"] as? [String]) ?? []
     existingErrors.append(contentsOf: newErrors)
 
-    let remainingCapacity = max(0, maxIncomingFiles - existingFiles.count)
-    if newFiles.count > remainingCapacity {
-      existingFiles.append(contentsOf: newFiles.prefix(remainingCapacity))
-      existingErrors.append(
-        "Too many shared files. GPX Lab supports up to \(maxIncomingFiles) files at once."
-      )
-    } else {
-      existingFiles.append(contentsOf: newFiles)
+    var totalBatchBytes = existingFiles.reduce(0) { sum, file in
+      sum + ((file["bytes"] as? FlutterStandardTypedData)?.data.count ?? 0)
     }
+
+    for file in newFiles {
+      if existingFiles.count >= maxIncomingFiles {
+        existingErrors.append(
+          "Too many shared files. GPX Lab supports up to \(maxIncomingFiles) files at once."
+        )
+        break
+      }
+      let fileName = (file["fileName"] as? String) ?? "shared_activity"
+      let fileSize = (file["bytes"] as? FlutterStandardTypedData)?.data.count ?? 0
+      if totalBatchBytes + fileSize > maxBatchBytes {
+        existingErrors.append(
+          "Shared file \"\(fileName)\" exceeds the 100 MB total batch size limit."
+        )
+        continue
+      }
+      totalBatchBytes += fileSize
+      existingFiles.append(file)
+    }
+
     existing["files"] = existingFiles
     existing["errors"] = existingErrors
     initialBatch = existing
@@ -141,6 +156,7 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
 
     var files: [[String: Any]] = []
     var errors: [String] = []
+    var totalBatchBytes = 0
 
     for url in urls {
       let fileName = url.lastPathComponent.isEmpty ? "shared_activity" : url.lastPathComponent
@@ -160,17 +176,34 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
       }
 
       if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-         let fileSize = values.fileSize,
-         fileSize > maxIncomingFileBytes {
-        errors.append("Shared file \"\(fileName)\" exceeds the 50 MB size limit.")
-        continue
-      }
-
-      do {
-        guard let data = try readBoundedData(from: url, maxBytes: maxIncomingFileBytes) else {
+         let fileSize = values.fileSize {
+        if fileSize > maxIncomingFileBytes {
           errors.append("Shared file \"\(fileName)\" exceeds the 50 MB size limit.")
           continue
         }
+        if totalBatchBytes + fileSize > maxBatchBytes {
+          errors.append("Shared file \"\(fileName)\" exceeds the 100 MB total batch size limit.")
+          continue
+        }
+      }
+
+      let remainingBatchBytes = maxBatchBytes - totalBatchBytes
+      if remainingBatchBytes <= 0 {
+        errors.append("Shared file \"\(fileName)\" exceeds the 100 MB total batch size limit.")
+        continue
+      }
+      let maxForFile = min(maxIncomingFileBytes, remainingBatchBytes)
+
+      do {
+        guard let data = try readBoundedData(from: url, maxBytes: maxForFile) else {
+          if maxForFile < maxIncomingFileBytes {
+            errors.append("Shared file \"\(fileName)\" exceeds the 100 MB total batch size limit.")
+          } else {
+            errors.append("Shared file \"\(fileName)\" exceeds the 50 MB size limit.")
+          }
+          continue
+        }
+        totalBatchBytes += data.count
         files.append([
           "fileName": fileName,
           "bytes": FlutterStandardTypedData(bytes: data)
@@ -208,7 +241,7 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    if let url = launchOptions?[.url] as? URL {
+    if let url = launchOptions?[.url] as? URL, url.isFileURL {
       IncomingFilesCoordinator.shared.handleIncomingUrls([url])
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -219,6 +252,9 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
     open url: URL,
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
+    guard url.isFileURL else {
+      return super.application(app, open: url, options: options)
+    }
     IncomingFilesCoordinator.shared.handleIncomingUrls([url])
     return true
   }
@@ -596,36 +632,42 @@ final class HealthKitBridge {
     let timePredicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
 
     let group = DispatchGroup()
-    let lock = NSLock()
+    let stateLock = NSLock()
     var didFinish = false
     var firstError: Error?
     var executedQueries: [HKQuery] = []
 
     func recordError(_ error: Error?) {
       guard let error else { return }
-      lock.lock()
+      stateLock.lock()
       if firstError == nil {
         firstError = error
       }
-      lock.unlock()
+      stateLock.unlock()
     }
 
-    func executeTracked(_ query: HKQuery) {
-      lock.lock()
+    @discardableResult
+    func executeTracked(_ query: HKQuery) -> Bool {
+      stateLock.lock()
+      if didFinish {
+        stateLock.unlock()
+        return false
+      }
       executedQueries.append(query)
-      lock.unlock()
+      stateLock.unlock()
       healthStore.execute(query)
+      return true
     }
 
     func finishOnce(_ value: Any?) {
-      lock.lock()
+      stateLock.lock()
       if didFinish {
-        lock.unlock()
+        stateLock.unlock()
         return
       }
       didFinish = true
       let queriesToStop = executedQueries
-      lock.unlock()
+      stateLock.unlock()
       if value is FlutterError {
         for q in queriesToStop {
           healthStore.stop(q)
@@ -703,36 +745,42 @@ final class HealthKitBridge {
                   }
                   return pt
                 }
-                lock.lock()
+                stateLock.lock()
                 let remaining = self.maxRoutePoints - routePoints.count
                 if remaining > 0 {
                   routePoints.append(contentsOf: mapped.prefix(remaining))
                 }
                 capped = routePoints.count >= self.maxRoutePoints
-                lock.unlock()
+                stateLock.unlock()
                 if capped {
                   self.healthStore.stop(query)
                 }
               }
               if done || capped || locError != nil {
-                lock.lock()
+                stateLock.lock()
                 let shouldLeave = !leftRouteGroup
                 leftRouteGroup = true
-                lock.unlock()
+                stateLock.unlock()
                 if shouldLeave {
                   routeGroup.leave()
                 }
               }
             }
-            executeTracked(locQuery)
+            if !executeTracked(locQuery) {
+              routeGroup.leave()
+            }
           }
           routeGroup.notify(queue: .global(qos: .userInitiated)) {
             group.leave()
           }
         }
-        executeTracked(routeQuery)
+        if !executeTracked(routeQuery) {
+          group.leave()
+        }
       }
-      executeTracked(workoutQuery)
+      if !executeTracked(workoutQuery) {
+        group.leave()
+      }
     }
 
     // 2. Heart rate samples.
@@ -752,12 +800,14 @@ final class HealthKitBridge {
             "bpm": Int(s.quantity.doubleValue(for: hrUnit).rounded()),
           ]
         }
-        lock.lock()
+        stateLock.lock()
         hrSamples.append(contentsOf: mapped)
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     // 3. Step intervals (for cadence derivation).
@@ -777,12 +827,14 @@ final class HealthKitBridge {
             "steps": Int(s.quantity.doubleValue(for: .count()).rounded()),
           ]
         }
-        lock.lock()
+        stateLock.lock()
         stepIntervals.append(contentsOf: mapped)
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     // 4. Distance samples (walking/running, cycling, swimming).
@@ -811,13 +863,15 @@ final class HealthKitBridge {
               "distanceMeters": meters,
             ]
           }
-          lock.lock()
+          stateLock.lock()
           distanceSamples.append(contentsOf: mapped)
           totalDistance += localSum
-          lock.unlock()
+          stateLock.unlock()
           group.leave()
         }
-        executeTracked(query)
+        if !executeTracked(query) {
+          group.leave()
+        }
       }
     }
 
@@ -834,17 +888,19 @@ final class HealthKitBridge {
         let sum = ((samples as? [HKQuantitySample]) ?? []).reduce(0.0) { acc, s in
           acc + s.quantity.doubleValue(for: .kilocalorie())
         }
-        lock.lock()
+        stateLock.lock()
         totalCalories += sum
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     group.notify(queue: .global(qos: .userInitiated)) {
       timeoutWork.cancel()
-      lock.lock()
+      stateLock.lock()
       let capturedError = firstError
       let capturedRoute = routePoints
       let capturedHr = hrSamples
@@ -852,7 +908,7 @@ final class HealthKitBridge {
       let capturedDist = distanceSamples
       let capturedTotalDist = totalDistance
       let capturedTotalCal = totalCalories
-      lock.unlock()
+      stateLock.unlock()
 
       if let capturedError {
         finishOnce(
@@ -905,36 +961,42 @@ final class HealthKitBridge {
     let timePredicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
 
     let group = DispatchGroup()
-    let lock = NSLock()
+    let stateLock = NSLock()
     var didFinish = false
     var firstError: Error?
     var executedQueries: [HKQuery] = []
 
     func recordError(_ error: Error?) {
       guard let error else { return }
-      lock.lock()
+      stateLock.lock()
       if firstError == nil {
         firstError = error
       }
-      lock.unlock()
+      stateLock.unlock()
     }
 
-    func executeTracked(_ query: HKQuery) {
-      lock.lock()
+    @discardableResult
+    func executeTracked(_ query: HKQuery) -> Bool {
+      stateLock.lock()
+      if didFinish {
+        stateLock.unlock()
+        return false
+      }
       executedQueries.append(query)
-      lock.unlock()
+      stateLock.unlock()
       healthStore.execute(query)
+      return true
     }
 
     func finishOnce(_ value: Any?) {
-      lock.lock()
+      stateLock.lock()
       if didFinish {
-        lock.unlock()
+        stateLock.unlock()
         return
       }
       didFinish = true
       let queriesToStop = executedQueries
-      lock.unlock()
+      stateLock.unlock()
       if value is FlutterError {
         for q in queriesToStop {
           healthStore.stop(q)
@@ -979,12 +1041,14 @@ final class HealthKitBridge {
             "bpm": Int(s.quantity.doubleValue(for: unit).rounded()),
           ]
         }
-        lock.lock()
+        stateLock.lock()
         hrSamples.append(contentsOf: mapped)
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     if let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) {
@@ -1003,12 +1067,14 @@ final class HealthKitBridge {
             "steps": Int(s.quantity.doubleValue(for: .count()).rounded()),
           ]
         }
-        lock.lock()
+        stateLock.lock()
         stepIntervals.append(contentsOf: mapped)
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     if let calType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
@@ -1023,22 +1089,24 @@ final class HealthKitBridge {
         let sum = ((samples as? [HKQuantitySample]) ?? []).reduce(0.0) { acc, s in
           acc + s.quantity.doubleValue(for: .kilocalorie())
         }
-        lock.lock()
+        stateLock.lock()
         totalCalories += sum
-        lock.unlock()
+        stateLock.unlock()
         group.leave()
       }
-      executeTracked(query)
+      if !executeTracked(query) {
+        group.leave()
+      }
     }
 
     group.notify(queue: .global(qos: .userInitiated)) {
       timeoutWork.cancel()
-      lock.lock()
+      stateLock.lock()
       let capturedError = firstError
       let capturedHr = hrSamples
       let capturedSteps = stepIntervals
       let capturedTotalCal = totalCalories
-      lock.unlock()
+      stateLock.unlock()
 
       if let capturedError {
         finishOnce(

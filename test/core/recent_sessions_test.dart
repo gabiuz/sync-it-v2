@@ -280,5 +280,107 @@ void main() {
       final decoded = CoreEngine.decodeRecentSessions(withCorrupt);
       expect(decoded.map((s) => s.id).toList(), ['a']);
     });
+
+    test('sanitizes negative and non-numeric distances when decoding JSON', () {
+      const payload = '''
+{
+  "version": 1,
+  "sessions": [
+    {
+      "id": "neg-dist",
+      "mode": "single",
+      "sources": [{"fileName": "a.gpx", "storedFileName": "0_a.gpx"}],
+      "title": "Negative Distances",
+      "sportType": "running",
+      "activityStartTime": "2026-11-19T06:30:00Z",
+      "distanceMeters": -50.0,
+      "durationMs": 60000,
+      "createdAt": "2026-11-19T08:00:00Z",
+      "updatedAt": "2026-11-19T08:00:00Z",
+      "status": "edited",
+      "edit": {
+        "distanceOverrideMeters": -100.0
+      }
+    },
+    {
+      "id": "bad-type-dist",
+      "mode": "single",
+      "sources": [{"fileName": "b.gpx", "storedFileName": "0_b.gpx"}],
+      "title": "Non-Numeric Distances",
+      "sportType": "running",
+      "activityStartTime": "2026-11-19T06:30:00Z",
+      "distanceMeters": "not-a-number",
+      "durationMs": 60000,
+      "createdAt": "2026-11-19T07:00:00Z",
+      "updatedAt": "2026-11-19T07:00:00Z",
+      "status": "edited",
+      "edit": {
+        "distanceOverrideMeters": "bad"
+      }
+    }
+  ]
+}
+''';
+
+      final decoded = CoreEngine.decodeRecentSessions(payload);
+      expect(decoded, hasLength(2));
+      expect(decoded[0].id, 'neg-dist');
+      expect(decoded[0].distanceMeters, 0.0);
+      expect(decoded[0].edit.distanceOverrideMeters, isNull);
+
+      expect(decoded[1].id, 'bad-type-dist');
+      expect(decoded[1].distanceMeters, 0.0);
+      expect(decoded[1].edit.distanceOverrideMeters, isNull);
+    });
+
+    test('bounds distanceOverrideMeters, splitLengthMeters, and splitIndex when decoding JSON', () {
+      const payload = '''
+{
+  "version": 1,
+  "sessions": [
+    {
+      "id": "bounded-overrides",
+      "mode": "single",
+      "sources": [{"fileName": "a.gpx", "storedFileName": "0_a.gpx"}],
+      "title": "Bounded Overrides",
+      "sportType": "running",
+      "activityStartTime": "2026-11-19T06:30:00Z",
+      "distanceMeters": 5000.0,
+      "durationMs": 1500000,
+      "createdAt": "2026-11-19T08:00:00Z",
+      "updatedAt": "2026-11-19T08:00:00Z",
+      "status": "edited",
+      "edit": {
+        "distanceOverrideMeters": 600000.0,
+        "paceOverride": {
+          "mode": "perSplit",
+          "splitLengthMeters": 50.0,
+          "splitPacesSecondsPerKm": {
+            "1": 300.0,
+            "500": 310.0,
+            "501": 320.0
+          }
+        }
+      }
+    }
+  ]
+}
+''';
+
+      final decoded = CoreEngine.decodeRecentSessions(payload);
+      expect(decoded, hasLength(1));
+      final edit = decoded.single.edit;
+      expect(edit.distanceOverrideMeters, isNull);
+      expect(edit.paceOverride, isNotNull);
+      expect(
+        edit.paceOverride!.splitLengthMeters,
+        PaceOverride.metricSplitLengthMeters,
+      );
+      expect(edit.paceOverride!.splitPacesSecondsPerKm, {1: 300.0, 500: 310.0});
+      expect(
+        edit.paceOverride!.splitPacesSecondsPerKm.containsKey(501),
+        isFalse,
+      );
+    });
   });
 }

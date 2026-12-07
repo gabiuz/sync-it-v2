@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpx_lab/app/activity_formatters.dart';
 import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/core/summary_calculator.dart';
 
 void main() {
   final t0 = DateTime.utc(2026, 12, 7, 6, 0, 0);
@@ -1507,4 +1509,103 @@ void main() {
       );
     },
   );
+
+  group('Distance Override and Pace Split bounds', () {
+    test(
+      'applyDistanceOverride ignores non-finite values and clamps above maxDistanceOverrideMeters',
+      () {
+        final activity = buildLoopActivity();
+        expect(SummaryCalculator.maxDistanceOverrideMeters, 500000.0);
+
+        final nanResult = CoreEngine.applyDistanceOverride(activity, double.nan);
+        expect(identical(nanResult, activity), isTrue);
+
+        final infResult =
+            CoreEngine.applyDistanceOverride(activity, double.infinity);
+        expect(identical(infResult, activity), isTrue);
+
+        final clamped =
+            CoreEngine.applyDistanceOverride(activity, 1000000.0);
+        expect(
+          CoreEngine.computeSummary(clamped).gpsDistanceMeters,
+          closeTo(SummaryCalculator.maxDistanceOverrideMeters, 1e-6),
+        );
+      },
+    );
+
+    test(
+      'PaceOverride and computePaceSplits enforce minSplitLengthMeters and maxPaceSplits',
+      () {
+        final activity = buildLoopActivity();
+        expect(PaceOverride.minSplitLengthMeters, 100.0);
+        expect(PaceOverride.maxPaceSplits, 500);
+
+        const belowMinSplit = PaceOverride(
+          mode: PaceOverrideMode.perSplit,
+          splitPacesSecondsPerKm: {1: 300.0},
+          splitLengthMeters: 50.0,
+        );
+        expect(belowMinSplit.isActive, isFalse);
+
+        expect(
+          CoreEngine.computePaceSplits(activity, splitLengthMeters: 10.0),
+          isEmpty,
+        );
+
+        final cappedByDistance = CoreEngine.computePaceSplits(
+          activity,
+          distanceOverrideMeters: 1000000.0,
+          splitLengthMeters: 1000.0,
+        );
+        expect(cappedByDistance.length, lessThanOrEqualTo(PaceOverride.maxPaceSplits));
+        expect(cappedByDistance.length, 500);
+
+        final cappedBySplitCount = CoreEngine.computePaceSplits(
+          activity,
+          distanceOverrideMeters: 500000.0,
+          splitLengthMeters: 100.0,
+        );
+        expect(cappedBySplitCount.length, PaceOverride.maxPaceSplits);
+      },
+    );
+
+    test(
+      'applyEdits with extreme pace does not throw on Duration overflow',
+      () {
+        final activity = buildLoopActivity();
+        final edited = CoreEngine.applyEdits(
+          activity,
+          const ActivityEdit(
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.overall,
+              overallPaceSecondsPerKm: 1e12,
+            ),
+          ),
+        );
+        expect(edited.trackpoints.length, activity.trackpoints.length);
+        expect(
+          edited.trackpoints.last.timestamp,
+          activity.trackpoints.last.timestamp,
+        );
+      },
+    );
+
+    test(
+      'parseDistanceOverrideMeters enforces maxDistanceOverrideMeters',
+      () {
+        expect(
+          parseDistanceOverrideMeters('600', units: UnitSystem.metric),
+          isNull,
+        );
+        expect(
+          parseDistanceOverrideMeters('500', units: UnitSystem.metric),
+          500000.0,
+        );
+        expect(
+          parseDistanceOverrideMeters('400', units: UnitSystem.imperial),
+          isNull,
+        );
+      },
+    );
+  });
 }

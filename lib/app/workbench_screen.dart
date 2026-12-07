@@ -58,6 +58,13 @@ class WorkbenchScreen extends StatefulWidget {
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
     this.onReplayOnboarding,
+    this.isolateTimeout = const Duration(seconds: 30),
+    this.exportTimeout = const Duration(seconds: 30),
+    this.healthPermissionTimeout = const Duration(seconds: 65),
+    this.interactiveTimeout = const Duration(minutes: 5),
+    this.blendRunner,
+    this.stitchRunner,
+    this.displayGeometryRunner,
   });
 
   final ParseResult initialResult;
@@ -83,12 +90,34 @@ class WorkbenchScreen extends StatefulWidget {
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
   final VoidCallback? onReplayOnboarding;
+  @visibleForTesting
+  final Duration isolateTimeout;
+  @visibleForTesting
+  final Duration exportTimeout;
+  @visibleForTesting
+  final Duration healthPermissionTimeout;
+  @visibleForTesting
+  final Duration interactiveTimeout;
+  @visibleForTesting
+  final Future<ParseResult> Function(
+    List<BlendSource> sources,
+    BlendConfiguration config,
+  )? blendRunner;
+  @visibleForTesting
+  final Future<StitchResult> Function(
+    List<StitchSource> sources,
+    StitchConfiguration config,
+  )? stitchRunner;
+  @visibleForTesting
+  final Future<ActivityDisplayGeometry> Function(Activity activity)?
+      displayGeometryRunner;
 
   @override
   State<WorkbenchScreen> createState() => _WorkbenchScreenState();
 }
 
-class _WorkbenchScreenState extends State<WorkbenchScreen> {
+class _WorkbenchScreenState extends State<WorkbenchScreen>
+    with WidgetsBindingObserver {
   int _selectedTab = 0;
   late ParseResult _activeResult;
   BlendConfiguration? _blendConfig;
@@ -134,7 +163,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _titleCopied = false;
   bool _descriptionCopied = false;
   ActivityDisplayGeometry? _displayGeometry;
+  bool _geometryLoadFailed = false;
   int _geometryBuildGeneration = 0;
+  int _multiFileConfigGeneration = 0;
   bool? _isMapTilesAvailable;
   Timer? _editPersistDebounce;
   bool _hasPendingSessionEdit = false;
@@ -145,6 +176,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeResult = widget.initialResult;
     _blendConfig = widget.initialBlendConfig;
     _stitchParts = widget.initialStitchParts;
@@ -194,7 +226,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _paceSplitLengthMeters =
           initialPace.splitPacesSecondsPerKm.isNotEmpty &&
                   initialPace.splitLengthMeters.isFinite &&
-                  initialPace.splitLengthMeters > 0
+                  initialPace.splitLengthMeters >=
+                      PaceOverride.minSplitLengthMeters
               ? initialPace.splitLengthMeters
               : unitSplitLengthMeters(widget.unitSystem);
     } else {
@@ -305,6 +338,25 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _syncSplitPaceControllers(_currentSplitCount());
       }
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _flushPendingSessionEdit();
+    }
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _onTitleChanged() {
@@ -421,9 +473,15 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     return 'Pulled ${items[0]}, ${items[1]}, and ${items[2]} from Health.';
   }
 
-  void _setHealthEnrichmentStatus(String message, {required bool isError}) {
+  void _setHealthEnrichmentStatus(
+    String message, {
+    required bool isError,
+    bool clearBusy = true,
+  }) {
     setState(() {
-      _isPullingHealthBiometrics = false;
+      if (clearBusy) {
+        _isPullingHealthBiometrics = false;
+      }
       _healthEnrichmentStatusMessage = message;
       _healthEnrichmentStatusIsError = isError;
     });
@@ -442,8 +500,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
 
     try {
-      final availability =
-          await widget.platformIoPort.checkHealthAvailability();
+      final availability = await widget.platformIoPort
+          .checkHealthAvailability()
+          .timeout(widget.isolateTimeout);
       if (!mounted) return;
       if (availability == HealthPlatformAvailability.unavailable) {
         _setHealthEnrichmentStatus(
@@ -460,8 +519,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         return;
       }
 
-      final permission =
-          await widget.platformIoPort.requestHealthBiometricsPermissions();
+      final permission = await widget.platformIoPort
+          .requestHealthBiometricsPermissions()
+          .timeout(widget.healthPermissionTimeout);
       if (!mounted) return;
       if (permission == HealthPermissionStatus.denied) {
         _setHealthEnrichmentStatus(
@@ -493,10 +553,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         return;
       }
 
-      final rawPayload = await widget.platformIoPort.readHealthBiometrics(
-        startTime: startTime,
-        endTime: endTime,
-      );
+      final rawPayload = await widget.platformIoPort
+          .readHealthBiometrics(
+            startTime: startTime,
+            endTime: endTime,
+          )
+          .timeout(widget.isolateTimeout);
       if (!mounted) return;
 
       // Never overwrite user-edited or explicitly cleared Calories in the
@@ -521,7 +583,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
               activity,
               payload,
               baseDiagnostics: _activeResult.diagnostics,
-            );
+            ).timeout(widget.isolateTimeout);
       if (!mounted) return;
 
       if (!enrichment.hasChanges) {
@@ -541,6 +603,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           enrichment.addedCalories,
         ),
         isError: false,
+        clearBusy: false,
       );
 
       _editPersistDebounce?.cancel();
@@ -556,22 +619,43 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         widget.onSessionEdited?.call(snapshot);
       }
     } catch (e) {
+      debugPrint('Health biometrics pull failed: ${e.runtimeType}');
       if (!mounted) return;
       _setHealthEnrichmentStatus(
-        'Could not pull biometrics from Health: $e',
+        'Could not pull biometrics from Health. Try again.',
         isError: true,
       );
+    } finally {
+      if (mounted && _isPullingHealthBiometrics) {
+        setState(() => _isPullingHealthBiometrics = false);
+      }
     }
   }
 
   Future<void> _loadVisualInspectorData() async {
     final effectiveActivity = _buildEffectiveActivity();
     final generation = ++_geometryBuildGeneration;
-    final onlineFuture = widget.platformIoPort.isMapTilesAvailable();
-    if (effectiveActivity.trackpoints.length <= 2000) {
-      final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
-      if (generation == _geometryBuildGeneration) {
-        _displayGeometry = geometry;
+    final onlineFuture = widget.platformIoPort
+        .isMapTilesAvailable()
+        .timeout(widget.isolateTimeout)
+        .catchError((Object e) {
+      debugPrint('Map tiles check failed: ${e.runtimeType}');
+      return false;
+    });
+
+    if (effectiveActivity.trackpoints.length <= 2000 &&
+        widget.displayGeometryRunner == null) {
+      try {
+        final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
+        if (generation == _geometryBuildGeneration) {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
+      } catch (e) {
+        debugPrint('Display geometry build failed: ${e.runtimeType}');
+        if (generation == _geometryBuildGeneration) {
+          _geometryLoadFailed = true;
+        }
       }
       final isOnline = await onlineFuture;
       if (!mounted) return;
@@ -579,15 +663,28 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       return;
     }
 
-    final geometryFuture =
-        CoreEngine.buildDisplayGeometryInIsolate(effectiveActivity);
-    final results = await Future.wait<Object>([geometryFuture, onlineFuture]);
+    ActivityDisplayGeometry? geometry;
+    var geometryFailed = false;
+    try {
+      geometry = await (widget.displayGeometryRunner ??
+              CoreEngine.buildDisplayGeometryInIsolate)(effectiveActivity)
+          .timeout(widget.isolateTimeout);
+    } catch (e) {
+      debugPrint('Display geometry build failed: ${e.runtimeType}');
+      geometryFailed = true;
+    }
+    final isOnline = await onlineFuture;
     if (!mounted) return;
     setState(() {
       if (generation == _geometryBuildGeneration) {
-        _displayGeometry = results[0] as ActivityDisplayGeometry;
+        if (geometryFailed) {
+          _geometryLoadFailed = true;
+        } else {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
       }
-      _isMapTilesAvailable = results[1] as bool;
+      _isMapTilesAvailable = isOnline;
     });
   }
 
@@ -595,13 +692,24 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     ParseResult nextResult, {
     bool syncSportType = false,
     List<StitchedPartInfo>? nextStitchParts,
+    bool Function()? shouldApply,
   }) async {
     final effectiveNext = _buildEffectiveActivity(nextResult.activity);
     final generation = ++_geometryBuildGeneration;
-    final geometry = effectiveNext.trackpoints.length <= 2000
-        ? CoreEngine.buildDisplayGeometry(effectiveNext)
-        : await CoreEngine.buildDisplayGeometryInIsolate(effectiveNext);
-    if (!mounted) return;
+    ActivityDisplayGeometry? geometry;
+    var geometryFailed = false;
+    try {
+      geometry = effectiveNext.trackpoints.length <= 2000 &&
+              widget.displayGeometryRunner == null
+          ? CoreEngine.buildDisplayGeometry(effectiveNext)
+          : await (widget.displayGeometryRunner ??
+                  CoreEngine.buildDisplayGeometryInIsolate)(effectiveNext)
+              .timeout(widget.isolateTimeout);
+    } catch (e) {
+      debugPrint('Display geometry build failed: ${e.runtimeType}');
+      geometryFailed = true;
+    }
+    if (!mounted || (shouldApply != null && !shouldApply())) return;
     setState(() {
       _activeResult = nextResult;
       if (syncSportType) {
@@ -611,7 +719,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _stitchParts = nextStitchParts;
       }
       if (generation == _geometryBuildGeneration) {
-        _displayGeometry = geometry;
+        if (geometryFailed) {
+          _displayGeometry = null;
+          _geometryLoadFailed = true;
+        } else {
+          _displayGeometry = geometry;
+          _geometryLoadFailed = false;
+        }
       }
       if (!_hasCustomFileName) {
         _fileNameController.text = _smartDefaultFileName;
@@ -630,30 +744,53 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   Future<void> _updateBlendConfig(BlendConfiguration nextConfig) async {
     final sources = widget.blendSources;
     if (sources == null) return;
+    final gen = ++_multiFileConfigGeneration;
     setState(() => _blendConfig = nextConfig);
-    final blended = await CoreEngine.blendActivitiesInIsolate(
-      sources,
-      nextConfig,
-    );
-    if (!mounted) return;
-    await _applyRecomputedResult(blended, syncSportType: true);
-    _notifySessionEdited();
+    try {
+      final blended = await (widget.blendRunner ??
+              CoreEngine.blendActivitiesInIsolate)(
+        sources,
+        nextConfig,
+      ).timeout(widget.isolateTimeout);
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      await _applyRecomputedResult(
+        blended,
+        syncSportType: true,
+        shouldApply: () => gen == _multiFileConfigGeneration,
+      );
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _notifySessionEdited();
+    } catch (e) {
+      debugPrint('Blend recomputation failed: ${e.runtimeType}');
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _showErrorSnackBar('Could not update blended activity. Try again.');
+    }
   }
 
   Future<void> _updateStitchConfig(StitchConfiguration nextConfig) async {
     final sources = widget.stitchSources;
     if (sources == null) return;
+    final gen = ++_multiFileConfigGeneration;
     setState(() => _stitchConfig = nextConfig);
-    final stitched = await CoreEngine.stitchActivitiesInIsolate(
-      sources,
-      nextConfig,
-    );
-    if (!mounted) return;
-    await _applyRecomputedResult(
-      stitched.asParseResult,
-      nextStitchParts: stitched.parts,
-    );
-    _notifySessionEdited();
+    try {
+      final stitched = await (widget.stitchRunner ??
+              CoreEngine.stitchActivitiesInIsolate)(
+        sources,
+        nextConfig,
+      ).timeout(widget.isolateTimeout);
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      await _applyRecomputedResult(
+        stitched.asParseResult,
+        nextStitchParts: stitched.parts,
+        shouldApply: () => gen == _multiFileConfigGeneration,
+      );
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _notifySessionEdited();
+    } catch (e) {
+      debugPrint('Stitch recomputation failed: ${e.runtimeType}');
+      if (!mounted || gen != _multiFileConfigGeneration) return;
+      _showErrorSnackBar('Could not update stitched activity. Try again.');
+    }
   }
 
   void _onBaseTimelineChanged(String? newBaseId) {
@@ -711,9 +848,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   @override
   void dispose() {
+    _flushPendingSessionEdit();
     _editPersistDebounce?.cancel();
     _editPersistDebounce = null;
     _hasPendingSessionEdit = false;
+    WidgetsBinding.instance.removeObserver(this);
     _titleController.removeListener(_onTitleChanged);
     _descriptionController.removeListener(_onDescriptionChanged);
     _titleController.dispose();
@@ -834,16 +973,17 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _syncSplitPaceControllers(int splitCount) {
+    final cappedCount = splitCount.clamp(0, PaceOverride.maxPaceSplits);
     final keysToRemove = [
       for (final key in _splitPaceControllers.keys)
-        if (key < 1 || key > splitCount) key,
+        if (key < 1 || key > cappedCount) key,
     ];
     for (final key in keysToRemove) {
       final pair = _splitPaceControllers.remove(key);
       pair?.min.dispose();
       pair?.sec.dispose();
     }
-    for (var i = 1; i <= splitCount; i++) {
+    for (var i = 1; i <= cappedCount; i++) {
       _splitPaceControllers.putIfAbsent(
         i,
         () => (
@@ -916,24 +1056,49 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   void _recomputeEffectiveGeometry(Activity effectiveActivity) {
     final generation = ++_geometryBuildGeneration;
-    if (effectiveActivity.trackpoints.length <= 2000) {
-      final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
-      setState(() {
-        if (generation == _geometryBuildGeneration) {
-          _displayGeometry = geometry;
-        }
-      });
+    if (effectiveActivity.trackpoints.length <= 2000 &&
+        widget.displayGeometryRunner == null) {
+      try {
+        final geometry = CoreEngine.buildDisplayGeometry(effectiveActivity);
+        setState(() {
+          if (generation == _geometryBuildGeneration) {
+            _displayGeometry = geometry;
+            _geometryLoadFailed = false;
+          }
+        });
+      } catch (e) {
+        debugPrint('Display geometry recomputation failed: ${e.runtimeType}');
+        setState(() {
+          if (generation == _geometryBuildGeneration) {
+            _geometryLoadFailed = true;
+          }
+        });
+        _showErrorSnackBar('Could not update route preview.');
+      }
       return;
     }
     unawaited(
-      CoreEngine.buildDisplayGeometryInIsolate(effectiveActivity).then(
+      (widget.displayGeometryRunner ??
+              CoreEngine.buildDisplayGeometryInIsolate)(effectiveActivity)
+          .timeout(widget.isolateTimeout)
+          .then(
         (geometry) {
           if (!mounted || generation != _geometryBuildGeneration) return;
           setState(() {
             _displayGeometry = geometry;
+            _geometryLoadFailed = false;
           });
         },
-        onError: (_) {},
+        onError: (Object e) {
+          debugPrint(
+            'Display geometry recomputation failed: ${e.runtimeType}',
+          );
+          if (!mounted || generation != _geometryBuildGeneration) return;
+          setState(() {
+            _geometryLoadFailed = true;
+          });
+          _showErrorSnackBar('Could not update route preview.');
+        },
       ),
     );
   }
@@ -1245,11 +1410,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
     try {
       final fileName = _resolvedExportFileName;
-      final result = await _buildExportResult();
-      final saved = await widget.platformIoPort.saveExportFile(
-        suggestedFileName: fileName,
-        bytes: result.bytes,
-      );
+      final result = await _buildExportResult().timeout(widget.exportTimeout);
+      final saved = await widget.platformIoPort
+          .saveExportFile(
+            suggestedFileName: fileName,
+            bytes: result.bytes,
+          )
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       if (saved) {
         _editPersistDebounce?.cancel();
@@ -1262,6 +1429,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             ? 'Export File saved as $fileName.'
             : 'Save cancelled.';
       });
+    } catch (e) {
+      debugPrint('Export save failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not save Export File. Try again.';
+      });
+      _showErrorSnackBar('Could not save Export File. Try again.');
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -1276,11 +1450,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     });
     try {
       final fileName = _resolvedExportFileName;
-      final result = await _buildExportResult();
-      await widget.platformIoPort.shareExportFile(
-        fileName: fileName,
-        bytes: result.bytes,
-      );
+      final result = await _buildExportResult().timeout(widget.exportTimeout);
+      await widget.platformIoPort
+          .shareExportFile(
+            fileName: fileName,
+            bytes: result.bytes,
+          )
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       _editPersistDebounce?.cancel();
       _editPersistDebounce = null;
@@ -1289,6 +1465,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       setState(() {
         _exportStatusMessage = 'Shared $fileName.';
       });
+    } catch (e) {
+      debugPrint('Export share failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not share Export File. Try again.';
+      });
+      _showErrorSnackBar('Could not share Export File. Try again.');
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -1298,32 +1481,58 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
 
   Future<void> _copyTitle() async {
     final title = _currentEdit.title ?? _activeResult.activity.title;
-    await widget.platformIoPort.copyToClipboard(title);
-    if (!mounted) return;
-    setState(() {
-      _titleCopied = true;
-      _descriptionCopied = false;
-    });
+    try {
+      await widget.platformIoPort
+          .copyToClipboard(title)
+          .timeout(widget.exportTimeout);
+      if (!mounted) return;
+      setState(() {
+        _titleCopied = true;
+        _descriptionCopied = false;
+      });
+    } catch (e) {
+      debugPrint('Copy title failed: ${e.runtimeType}');
+      _showErrorSnackBar('Could not copy title to clipboard.');
+    }
   }
 
   Future<void> _copyDescription() async {
     final description = _currentEdit.description ?? '';
-    await widget.platformIoPort.copyToClipboard(description);
-    if (!mounted) return;
-    setState(() {
-      _descriptionCopied = true;
-      _titleCopied = false;
-    });
+    try {
+      await widget.platformIoPort
+          .copyToClipboard(description)
+          .timeout(widget.exportTimeout);
+      if (!mounted) return;
+      setState(() {
+        _descriptionCopied = true;
+        _titleCopied = false;
+      });
+    } catch (e) {
+      debugPrint('Copy description failed: ${e.runtimeType}');
+      _showErrorSnackBar('Could not copy description to clipboard.');
+    }
   }
 
   Future<void> _openStravaUploadPage() async {
-    final launched = await widget.platformIoPort.launchExternalUrl(
-      Uri.parse('https://www.strava.com/upload/select'),
-    );
-    if (!mounted || launched) return;
-    setState(() {
-      _exportStatusMessage = 'Could not open Strava upload page.';
-    });
+    try {
+      final launched = await widget.platformIoPort
+          .launchExternalUrl(
+            Uri.parse('https://www.strava.com/upload/select'),
+          )
+          .timeout(widget.exportTimeout);
+      if (!mounted || launched) return;
+      setState(() {
+        _exportStatusMessage = 'Could not open Strava upload page.';
+      });
+      _showErrorSnackBar('Could not open Strava upload page.');
+    } catch (e) {
+      debugPrint('Open Strava upload page failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        _exportStatusMessage = 'Could not open Strava upload page.';
+      });
+      _showErrorSnackBar('Could not open Strava upload page.');
+    }
   }
 
   @override
@@ -1409,6 +1618,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   currentTitle: _currentEdit.title ?? _activeResult.activity.title,
                   currentSportType: _sportType,
                   displayGeometry: _displayGeometry,
+                  geometryLoadFailed: _geometryLoadFailed,
                   isMapTilesAvailable: _isMapTilesAvailable,
                   unitSystem: widget.unitSystem,
                   missingBiometricLabels: _missingBiometricLabels,
@@ -1618,6 +1828,7 @@ class _OverviewTab extends StatelessWidget {
     required this.currentTitle,
     required this.currentSportType,
     required this.displayGeometry,
+    required this.geometryLoadFailed,
     required this.isMapTilesAvailable,
     required this.unitSystem,
     required this.missingBiometricLabels,
@@ -1637,6 +1848,7 @@ class _OverviewTab extends StatelessWidget {
   final String currentTitle;
   final SportType currentSportType;
   final ActivityDisplayGeometry? displayGeometry;
+  final bool geometryLoadFailed;
   final bool? isMapTilesAvailable;
   final UnitSystem unitSystem;
   final List<String> missingBiometricLabels;
@@ -1689,6 +1901,27 @@ class _OverviewTab extends StatelessWidget {
           RouteMapCard(
             routePoints: displayGeometry!.routePoints,
             isOnline: isMapTilesAvailable,
+          )
+        else if (geometryLoadFailed)
+          Card(
+            key: const Key('geometry-load-error-card'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Could not build route preview for this Activity.',
+                    ),
+                  ),
+                ],
+              ),
+            ),
           )
         else
           const Card(

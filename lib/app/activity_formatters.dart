@@ -1,4 +1,5 @@
 import '../core/app_preferences.dart';
+import '../core/summary_calculator.dart';
 
 export '../core/app_preferences.dart' show UnitSystem;
 
@@ -60,7 +61,12 @@ double? parseDistanceOverrideMeters(
   if (trimmed.isEmpty) return null;
   final parsed = double.tryParse(trimmed);
   if (parsed == null || !parsed.isFinite || parsed <= 0) return null;
-  return units == UnitSystem.imperial ? parsed * _metersPerMile : parsed * 1000.0;
+  final meters =
+      units == UnitSystem.imperial ? parsed * _metersPerMile : parsed * 1000.0;
+  if (!meters.isFinite || meters > SummaryCalculator.maxDistanceOverrideMeters) {
+    return null;
+  }
+  return meters;
 }
 
 /// Formats elevation in meters as `X m` or `X ft`.

@@ -511,5 +511,63 @@ void main() {
         );
       },
     );
+
+    test(
+      'rejects non-finite and out-of-range coordinates, elevations, and track distances',
+      () {
+        String gpxWith({
+          String latAttr = ' lat="14.6000"',
+          String lonAttr = ' lon="120.9840"',
+          String eleTag = '<ele>10.0</ele>',
+          String trkExt = '',
+        }) {
+          return '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"
+  xmlns="http://www.topografix.com/GPX/1/1"
+  xmlns:hw="http://www.huawei.com/gpx/extensions">
+  <trk>
+    <name>Validation Test</name>
+    $trkExt
+    <trkseg>
+      <trkpt$latAttr$lonAttr>
+        $eleTag
+        <time>2026-11-19T06:30:00Z</time>
+      </trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+        }
+
+        final invalidInputs = <String>[
+          gpxWith(latAttr: ' lat="NaN"'),
+          gpxWith(latAttr: ' lat="95.0"'),
+          gpxWith(lonAttr: ' lon="Infinity"'),
+          gpxWith(lonAttr: ' lon="-181.0"'),
+          gpxWith(eleTag: '<ele>NaN</ele>'),
+          gpxWith(eleTag: '<ele>20000</ele>'),
+          gpxWith(
+            trkExt: '<extensions><hw:totalDistance>NaN</hw:totalDistance></extensions>',
+          ),
+          gpxWith(
+            trkExt: '<extensions><hw:totalDistance>-10.0</hw:totalDistance></extensions>',
+          ),
+        ];
+
+        for (final xml in invalidInputs) {
+          expect(
+            () => CoreEngine.parseGpx(_utf8(xml)),
+            throwsA(isA<ActivityParseException>()),
+          );
+        }
+
+        // Absent optional coordinates and elevation remain valid (e.g. indoor GPX).
+        final indoor = CoreEngine.parseGpx(
+          _utf8(gpxWith(latAttr: '', lonAttr: '', eleTag: '')),
+        );
+        expect(indoor.activity.trackpoints.single.latitude, isNull);
+        expect(indoor.activity.trackpoints.single.longitude, isNull);
+        expect(indoor.activity.trackpoints.single.elevationMeters, isNull);
+      },
+    );
   });
 }

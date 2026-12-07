@@ -308,6 +308,8 @@ class PaceOverride {
 
   static const double metricSplitLengthMeters = 1000.0;
   static const double imperialSplitLengthMeters = 1609.344;
+  static const double minSplitLengthMeters = 100.0;
+  static const int maxPaceSplits = 500;
 
   final PaceOverrideMode mode;
   final double? overallPaceSecondsPerKm;
@@ -320,7 +322,8 @@ class PaceOverride {
           overallPaceSecondsPerKm!.isFinite &&
           overallPaceSecondsPerKm! > 0;
     }
-    if (!splitLengthMeters.isFinite || splitLengthMeters <= 0) {
+    if (!splitLengthMeters.isFinite ||
+        splitLengthMeters < minSplitLengthMeters) {
       return false;
     }
     return splitPacesSecondsPerKm.values.any(

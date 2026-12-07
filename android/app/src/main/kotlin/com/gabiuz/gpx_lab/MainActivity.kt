@@ -15,11 +15,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import kotlin.coroutines.coroutineContext
 
 class MainActivity : FlutterFragmentActivity() {
     companion object {
@@ -27,6 +31,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val EVENT_CHANNEL = "com.gabiuz.gpx_lab/incoming_files_events"
         private const val MAX_INCOMING_FILES = 20
         private const val MAX_INCOMING_FILE_BYTES = 50 * 1024 * 1024 // 50 MB
+        private const val MAX_BATCH_BYTES = 100 * 1024 * 1024 // 100 MB
         private const val INCOMING_READ_TIMEOUT_MS = 15_000L
         private val SUPPORTED_EXTENSIONS = setOf("gpx", "tcx", "fit", "kml")
     }
@@ -56,7 +61,9 @@ class MainActivity : FlutterFragmentActivity() {
         if (eventSink != null) {
             incomingScope.launch {
                 val batch = try {
-                    withContext(Dispatchers.IO) { extractBatchFromUris(uris) }
+                    withTimeoutOrNull(INCOMING_READ_TIMEOUT_MS) {
+                        withContext(Dispatchers.IO) { extractBatchFromUris(uris) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -66,9 +73,7 @@ class MainActivity : FlutterFragmentActivity() {
                 if (sink != null) {
                     sink.success(batch)
                 } else {
-                    val completed = CompletableDeferred<Map<String, Any>?>()
-                    completed.complete(batch)
-                    initialBatchDeferred = completed
+                    stashPendingBatch(batch)
                 }
             }
         } else {
@@ -80,17 +85,43 @@ class MainActivity : FlutterFragmentActivity() {
         if (intent == null) return
         val uris = collectUris(intent)
         if (uris.isEmpty()) return
+        val previousDeferred = initialBatchDeferred
         val deferred = CompletableDeferred<Map<String, Any>?>()
         initialBatchDeferred = deferred
         incomingScope.launch {
-            val batch = try {
-                withContext(Dispatchers.IO) { extractBatchFromUris(uris) }
+            val previousBatch = try {
+                previousDeferred?.await()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            deferred.complete(batch)
+            val batch = try {
+                withTimeoutOrNull(INCOMING_READ_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { extractBatchFromUris(uris) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            deferred.complete(mergeBatches(previousBatch, batch))
+        }
+    }
+
+    private fun stashPendingBatch(batch: Map<String, Any>) {
+        val previousDeferred = initialBatchDeferred
+        val deferred = CompletableDeferred<Map<String, Any>?>()
+        initialBatchDeferred = deferred
+        incomingScope.launch {
+            val previousBatch = try {
+                previousDeferred?.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            deferred.complete(mergeBatches(previousBatch, batch))
         }
     }
 
@@ -132,7 +163,82 @@ class MainActivity : FlutterFragmentActivity() {
         healthConnectBridge.attach(messenger)
     }
 
-    private fun extractBatchFromUris(uris: List<Uri>): Map<String, Any>? {
+    private fun isBlockedPrivateFileUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val path = uri.path ?: return true
+        if (path.isBlank()) return true
+        return try {
+            val targetCanonical = File(path).canonicalPath
+            val privateDirs = buildList<File> {
+                applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+                filesDir?.let { add(it) }
+                cacheDir?.let { add(it) }
+                codeCacheDir?.let { add(it) }
+                noBackupFilesDir?.let { add(it) }
+                externalCacheDir?.let { add(it) }
+                getExternalFilesDir(null)?.let { add(it) }
+                externalCacheDirs?.filterNotNull()?.forEach { add(it) }
+                getExternalFilesDirs(null)?.filterNotNull()?.forEach { add(it) }
+            }
+            privateDirs.any { dir ->
+                val dirCanonical = dir.canonicalPath
+                targetCanonical == dirCanonical ||
+                    targetCanonical.startsWith("$dirCanonical${File.separator}")
+            }
+        } catch (_: IOException) {
+            true
+        } catch (_: SecurityException) {
+            true
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun mergeBatches(
+        existing: Map<String, Any>?,
+        incoming: Map<String, Any>?
+    ): Map<String, Any>? {
+        if (existing == null) return incoming
+        if (incoming == null) return existing
+
+        val mergedFiles = mutableListOf<Map<String, Any>>()
+        val mergedErrors = mutableListOf<String>()
+        var totalBatchBytes = 0L
+
+        fun appendBatch(batch: Map<String, Any>) {
+            val batchErrors = batch["errors"] as? List<String> ?: emptyList()
+            mergedErrors.addAll(batchErrors)
+            val batchFiles = batch["files"] as? List<Map<String, Any>> ?: emptyList()
+            for (file in batchFiles) {
+                val fileName = file["fileName"] as? String ?: "shared_activity"
+                val bytes = file["bytes"] as? ByteArray ?: continue
+                if (mergedFiles.size >= MAX_INCOMING_FILES) {
+                    mergedErrors.add(
+                        "Too many shared files. GPX Lab supports up to $MAX_INCOMING_FILES files at once."
+                    )
+                    break
+                }
+                if (totalBatchBytes + bytes.size > MAX_BATCH_BYTES) {
+                    mergedErrors.add(
+                        "Shared file \"$fileName\" exceeds the 100 MB total batch size limit."
+                    )
+                    continue
+                }
+                totalBatchBytes += bytes.size
+                mergedFiles.add(file)
+            }
+        }
+
+        appendBatch(existing)
+        appendBatch(incoming)
+
+        if (mergedFiles.isEmpty() && mergedErrors.isEmpty()) return null
+        return mapOf(
+            "files" to mergedFiles,
+            "errors" to mergedErrors
+        )
+    }
+
+    private suspend fun extractBatchFromUris(uris: List<Uri>): Map<String, Any>? {
         if (uris.isEmpty()) return null
         if (uris.size > MAX_INCOMING_FILES) {
             return mapOf(
@@ -145,11 +251,17 @@ class MainActivity : FlutterFragmentActivity() {
 
         val files = mutableListOf<Map<String, Any>>()
         val errors = mutableListOf<String>()
+        var totalBatchBytes = 0L
 
         for (uri in uris) {
+            coroutineContext.ensureActive()
             var fileName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                 ?: "shared_activity"
             try {
+                if (isBlockedPrivateFileUri(uri)) {
+                    errors.add("Shared file \"$fileName\" cannot be read from a restricted location.")
+                    continue
+                }
                 val meta = resolveFileMeta(uri)
                 fileName = meta.fileName
                 val ext = fileName.substringAfterLast('.', "").lowercase()
@@ -163,16 +275,32 @@ class MainActivity : FlutterFragmentActivity() {
                     errors.add("Shared file \"$fileName\" exceeds the 50 MB size limit.")
                     continue
                 }
+                if (meta.sizeBytes != null && totalBatchBytes + meta.sizeBytes > MAX_BATCH_BYTES) {
+                    errors.add("Shared file \"$fileName\" exceeds the 100 MB total batch size limit.")
+                    continue
+                }
+                val remainingBatchBytes = MAX_BATCH_BYTES - totalBatchBytes
+                if (remainingBatchBytes <= 0L) {
+                    errors.add("Shared file \"$fileName\" exceeds the 100 MB total batch size limit.")
+                    continue
+                }
+                val maxForFile = minOf(MAX_INCOMING_FILE_BYTES.toLong(), remainingBatchBytes).toInt()
 
                 val stream = contentResolver.openInputStream(uri)
                 if (stream == null) {
                     errors.add("Unable to read shared file \"$fileName\".")
                     continue
                 }
-                val bytes = stream.use { readBytesBounded(it, MAX_INCOMING_FILE_BYTES) }
+                val bytes = stream.use { readBytesBounded(it, maxForFile) }
                 if (bytes == null) {
-                    errors.add("Shared file \"$fileName\" exceeds the 50 MB size limit.")
+                    val reason = if (maxForFile < MAX_INCOMING_FILE_BYTES) {
+                        "Shared file \"$fileName\" exceeds the 100 MB total batch size limit."
+                    } else {
+                        "Shared file \"$fileName\" exceeds the 50 MB size limit."
+                    }
+                    errors.add(reason)
                 } else {
+                    totalBatchBytes += bytes.size
                     files.add(
                         mapOf(
                             "fileName" to fileName,
@@ -180,6 +308,8 @@ class MainActivity : FlutterFragmentActivity() {
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 errors.add("Unable to read shared file \"$fileName\".")
             }
@@ -192,11 +322,12 @@ class MainActivity : FlutterFragmentActivity() {
         )
     }
 
-    private fun readBytesBounded(input: InputStream, maxBytes: Int): ByteArray? {
+    private suspend fun readBytesBounded(input: InputStream, maxBytes: Int): ByteArray? {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(16 * 1024)
         var total = 0
         while (true) {
+            coroutineContext.ensureActive()
             val read = input.read(buffer)
             if (read == -1) break
             total += read

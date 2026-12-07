@@ -82,10 +82,18 @@ class TcxCodec {
       final lapStart = lapStartAttr != null
           ? DateTime.tryParse(lapStartAttr.trim())?.toUtc()
           : null;
-      final lapDurationSec =
-          double.tryParse(_childText(lapEl, 'TotalTimeSeconds') ?? '');
-      final lapDist =
-          double.tryParse(_childText(lapEl, 'DistanceMeters') ?? '');
+      final lapDurationSec = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+        _childText(lapEl, 'TotalTimeSeconds'),
+        fieldLabel: 'lap duration',
+        min: 0.0,
+        max: XmlTrackCodecHelpers.maxLapDurationSeconds,
+      );
+      final lapDist = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+        _childText(lapEl, 'DistanceMeters'),
+        fieldLabel: 'lap distance',
+        min: 0.0,
+        max: XmlTrackCodecHelpers.maxDistanceMeters,
+      );
       final lapCalories =
           XmlTrackCodecHelpers.parseRoundedInt(_childText(lapEl, 'Calories'));
       if (lapCalories != null) {
@@ -116,14 +124,32 @@ class TcxCodec {
           double? lon;
           final posEl = _firstChildByLocalName(tpEl, 'Position');
           if (posEl != null) {
-            lat = double.tryParse(_childText(posEl, 'LatitudeDegrees') ?? '');
-            lon = double.tryParse(_childText(posEl, 'LongitudeDegrees') ?? '');
+            lat = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+              _childText(posEl, 'LatitudeDegrees'),
+              fieldLabel: 'latitude',
+              min: XmlTrackCodecHelpers.minLatitude,
+              max: XmlTrackCodecHelpers.maxLatitude,
+            );
+            lon = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+              _childText(posEl, 'LongitudeDegrees'),
+              fieldLabel: 'longitude',
+              min: XmlTrackCodecHelpers.minLongitude,
+              max: XmlTrackCodecHelpers.maxLongitude,
+            );
           }
 
-          final ele =
-              double.tryParse(_childText(tpEl, 'AltitudeMeters') ?? '');
-          final dist =
-              double.tryParse(_childText(tpEl, 'DistanceMeters') ?? '');
+          final ele = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+            _childText(tpEl, 'AltitudeMeters'),
+            fieldLabel: 'altitude',
+            min: XmlTrackCodecHelpers.minElevationMeters,
+            max: XmlTrackCodecHelpers.maxElevationMeters,
+          );
+          final dist = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+            _childText(tpEl, 'DistanceMeters'),
+            fieldLabel: 'distance',
+            min: 0.0,
+            max: XmlTrackCodecHelpers.maxDistanceMeters,
+          );
 
           int? hr = _readHrValue(
             _firstChildByLocalName(tpEl, 'HeartRateBpm'),

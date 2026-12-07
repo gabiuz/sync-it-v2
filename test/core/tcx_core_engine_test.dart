@@ -11,22 +11,46 @@ void main() {
     test('rejects empty, non-UTF8, malformed XML, and trackpoint-less TCX files with actionable errors', () {
       expect(
         () => CoreEngine.parseTcx(Uint8List(0)),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('empty'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(Uint8List.fromList([0xFF, 0xFE, 0x80])),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('UTF-8'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(_utf8('<TrainingCenterDatabase><unclosed>')),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('Corrupted TCX XML file'),
+          ),
+        ),
       );
 
       expect(
         () => CoreEngine.parseTcx(_utf8('<?xml version="1.0"?><gpx/>')),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('TrainingCenterDatabase'),
+          ),
+        ),
       );
 
       expect(
@@ -36,7 +60,13 @@ void main() {
   <Activities/>
 </TrainingCenterDatabase>'''),
         ),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('<Activity>'),
+          ),
+        ),
       );
 
       expect(
@@ -53,7 +83,13 @@ void main() {
   </Activities>
 </TrainingCenterDatabase>'''),
         ),
-        throwsA(isA<ActivityParseException>()),
+        throwsA(
+          isA<ActivityParseException>().having(
+            (e) => e.message,
+            'message',
+            contains('trackpoint'),
+          ),
+        ),
       );
     });
 
@@ -757,6 +793,66 @@ void main() {
         expect(reparsed.activity.trackpoints[0].powerWatts, 246);
         expect(reparsed.activity.trackpoints[1].cadenceRpm, 92);
         expect(reparsed.activity.trackpoints[1].heartRateBpm, isNull);
+      },
+    );
+
+    test(
+      'rejects non-finite and out-of-range coordinates, altitudes, distances, and lap durations',
+      () {
+        String tcxWith({
+          String totalTimeSeconds = '30.0',
+          String lapDistance = '100.0',
+          String lat = '14.6000',
+          String lon = '120.9840',
+          String alt = '10.0',
+          String tpDistance = '0.0',
+          bool emptyTrack = false,
+        }) {
+          final trackBody = emptyTrack
+              ? '<Track/>'
+              : '''<Track>
+          <Trackpoint>
+            <Time>2026-11-19T06:00:00Z</Time>
+            <Position>
+              <LatitudeDegrees>$lat</LatitudeDegrees>
+              <LongitudeDegrees>$lon</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>$alt</AltitudeMeters>
+            <DistanceMeters>$tpDistance</DistanceMeters>
+          </Trackpoint>
+        </Track>''';
+          return '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-19T06:00:00Z</Id>
+      <Lap StartTime="2026-11-19T06:00:00Z">
+        <TotalTimeSeconds>$totalTimeSeconds</TotalTimeSeconds>
+        <DistanceMeters>$lapDistance</DistanceMeters>
+        $trackBody
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+        }
+
+        final invalidInputs = <String>[
+          tcxWith(lat: '91.0'),
+          tcxWith(lon: '-181.0'),
+          tcxWith(alt: 'NaN'),
+          tcxWith(tpDistance: '-5.0'),
+          tcxWith(lapDistance: '-5.0'),
+          tcxWith(totalTimeSeconds: 'NaN'),
+          tcxWith(totalTimeSeconds: '-10'),
+          tcxWith(totalTimeSeconds: 'Infinity', emptyTrack: true),
+        ];
+
+        for (final xml in invalidInputs) {
+          expect(
+            () => CoreEngine.parseTcx(_utf8(xml)),
+            throwsA(isA<ActivityParseException>()),
+          );
+        }
       },
     );
   });

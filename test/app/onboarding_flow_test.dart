@@ -855,7 +855,7 @@ void main() {
     );
 
     testWidgets(
-      'Handles authStateChanges stream errors and skips history persistence when signed out mid-_openRecentSession',
+      'Handles authStateChanges stream errors and aborts _openRecentSession when signed out mid-open',
       (tester) async {
         final authController = StreamController<AuthState>.broadcast();
         addTearDown(authController.close);
@@ -919,7 +919,8 @@ void main() {
         readCompleter.complete(_utf8(_sampleGpx));
         await _settleIsolateWork(tester);
 
-        expect(find.text('Overview'), findsOneWidget);
+        expect(find.text('Overview'), findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
         expect(port.writeRecentSessionsIndexCalls, writesBeforeResolve);
       },
     );
