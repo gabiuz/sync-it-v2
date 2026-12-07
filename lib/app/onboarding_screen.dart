@@ -218,7 +218,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     });
 
     try {
-      final result = await widget.authPort.signIn();
+      final result = await widget.authPort.signIn().timeout(
+        const Duration(seconds: 35),
+      );
       if (!mounted) return;
 
       final latestState = widget.authPort.currentState;
