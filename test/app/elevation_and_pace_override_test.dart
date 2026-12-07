@@ -1,9 +1,372 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/activity_formatters.dart';
 import 'package:gpx_lab/app/elevation_override_card.dart';
+import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/app/pace_override_card.dart';
 import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/platform_io_port.dart';
+
+import 'test_helpers.dart';
+
+class _InMemoryPlatformIoPort
+    with InMemoryRecentSessionsPortMixin
+    implements PlatformIoPort {
+  _InMemoryPlatformIoPort({this.nextPickedFile});
+
+  PickedSourceFile? nextPickedFile;
+  String? lastSavedFileName;
+  Uint8List? lastSavedBytes;
+
+  @override
+  Future<PickedSourceFile?> pickSourceFile() async => nextPickedFile;
+
+  @override
+  Future<List<PickedSourceFile>> pickMultipleSourceFiles() async => const [];
+
+  @override
+  Future<bool> saveExportFile({
+    required String suggestedFileName,
+    required Uint8List bytes,
+  }) async {
+    lastSavedFileName = suggestedFileName;
+    lastSavedBytes = bytes;
+    return true;
+  }
+
+  @override
+  Future<void> shareExportFile({
+    required String fileName,
+    required Uint8List bytes,
+  }) async {}
+
+  @override
+  Future<bool> isMapTilesAvailable() async => false;
+
+  @override
+  Future<void> copyToClipboard(String text) async {}
+
+  @override
+  Future<bool> launchExternalUrl(Uri url) async => true;
+
+  @override
+  Future<IncomingSourceBatch?> consumeInitialIncomingSources() async => null;
+
+  @override
+  Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
+}
+
+Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));
+
+const _elevationGain70Tcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T06:00:00Z</Id>
+      <Lap StartTime="2026-11-20T06:00:00Z">
+        <TotalTimeSeconds>540.000</TotalTimeSeconds>
+        <DistanceMeters>1500.00</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:00:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.600000</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>100.0</AltitudeMeters>
+            <DistanceMeters>0.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:03:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.604497</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>140.0</AltitudeMeters>
+            <DistanceMeters>500.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:06:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.608993</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>120.0</AltitudeMeters>
+            <DistanceMeters>1000.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:09:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.613490</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>150.0</AltitudeMeters>
+            <DistanceMeters>1500.00</DistanceMeters>
+          </Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+const _missingElevationGpx = '''<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="FlatGPS"
+  xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Flat Run</name>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="14.600000" lon="120.984000">
+        <time>2026-11-20T06:00:00Z</time>
+      </trkpt>
+      <trkpt lat="14.604497" lon="120.984000">
+        <time>2026-11-20T06:03:00Z</time>
+      </trkpt>
+      <trkpt lat="14.608993" lon="120.984000">
+        <time>2026-11-20T06:06:00Z</time>
+      </trkpt>
+    </trkseg>
+  </trk>
+</gpx>''';
+
+const _twoLap2500mTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T06:00:00Z</Id>
+      <Lap StartTime="2026-11-20T06:00:00Z">
+        <TotalTimeSeconds>360.000</TotalTimeSeconds>
+        <DistanceMeters>1000.00</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:00:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.600000</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>10.0</AltitudeMeters>
+            <DistanceMeters>0.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:03:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.604497</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>15.0</AltitudeMeters>
+            <DistanceMeters>500.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:06:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.608993</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>20.0</AltitudeMeters>
+            <DistanceMeters>1000.00</DistanceMeters>
+          </Trackpoint>
+        </Track>
+      </Lap>
+      <Lap StartTime="2026-11-20T06:06:00Z">
+        <TotalTimeSeconds>540.000</TotalTimeSeconds>
+        <DistanceMeters>1500.00</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T06:09:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.613490</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>25.0</AltitudeMeters>
+            <DistanceMeters>1500.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:12:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.617986</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>30.0</AltitudeMeters>
+            <DistanceMeters>2000.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T06:15:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.622483</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>35.0</AltitudeMeters>
+            <DistanceMeters>2500.00</DistanceMeters>
+          </Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+const _indoorZeroDistanceTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T07:00:00Z</Id>
+      <Lap StartTime="2026-11-20T07:00:00Z">
+        <TotalTimeSeconds>1200.000</TotalTimeSeconds>
+        <DistanceMeters>0.00</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T07:00:00Z</Time>
+            <AltitudeMeters>10.0</AltitudeMeters>
+            <DistanceMeters>0.00</DistanceMeters>
+            <HeartRateBpm><Value>140</Value></HeartRateBpm>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T07:20:00Z</Time>
+            <AltitudeMeters>30.0</AltitudeMeters>
+            <DistanceMeters>0.00</DistanceMeters>
+            <HeartRateBpm><Value>155</Value></HeartRateBpm>
+          </Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+const _outdoor2kmTcx = '''<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T08:00:00Z</Id>
+      <Lap StartTime="2026-11-20T08:00:00Z">
+        <TotalTimeSeconds>720.000</TotalTimeSeconds>
+        <DistanceMeters>2000.00</DistanceMeters>
+        <Track>
+          <Trackpoint>
+            <Time>2026-11-20T08:00:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.600000</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>10.0</AltitudeMeters>
+            <DistanceMeters>0.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T08:06:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.608993</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>20.0</AltitudeMeters>
+            <DistanceMeters>1000.00</DistanceMeters>
+          </Trackpoint>
+          <Trackpoint>
+            <Time>2026-11-20T08:12:00Z</Time>
+            <Position>
+              <LatitudeDegrees>14.617986</LatitudeDegrees>
+              <LongitudeDegrees>120.984000</LongitudeDegrees>
+            </Position>
+            <AltitudeMeters>30.0</AltitudeMeters>
+            <DistanceMeters>2000.00</DistanceMeters>
+          </Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>''';
+
+Future<void> _importSource(
+  WidgetTester tester,
+  _InMemoryPlatformIoPort port,
+) async {
+  await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+  await tapSpeedDialAction(tester, const Key('import-source-button'));
+  await tester.pump();
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 100)),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _scrollEditTo(
+  WidgetTester tester,
+  Finder target, {
+  double delta = 200.0,
+}) async {
+  final editScrollable = find
+      .descendant(
+        of: find.byKey(const Key('edit-tab-list')),
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  if (!tester.any(target)) {
+    await tester.scrollUntilVisible(
+      target,
+      delta,
+      scrollable: editScrollable,
+    );
+  }
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _scrollOverviewTo(
+  WidgetTester tester,
+  Finder target, {
+  double delta = 200.0,
+}) async {
+  final overviewScrollable = find.byType(Scrollable).first;
+  if (!tester.any(target)) {
+    await tester.scrollUntilVisible(
+      target,
+      delta,
+      scrollable: overviewScrollable,
+    );
+  }
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _ensureExportVisible(
+  WidgetTester tester,
+  Finder target, {
+  double delta = 200.0,
+}) async {
+  final exportScrollable = find
+      .descendant(
+        of: find.byKey(const Key('export-tab-list')),
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  if (!tester.any(target)) {
+    await tester.scrollUntilVisible(
+      target,
+      delta,
+      scrollable: exportScrollable,
+    );
+  }
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _selectExportFormat(WidgetTester tester, String label) async {
+  final selector = find.byKey(const Key('export-format-selector'));
+  await _ensureExportVisible(tester, selector, delta: -200.0);
+  await tester.tap(find.descendant(of: selector, matching: find.text(label)));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _saveExport(WidgetTester tester, String buttonText) async {
+  final btn = find.text(buttonText);
+  await _ensureExportVisible(tester, btn, delta: 200.0);
+  await tester.tap(btn);
+  await tester.pump();
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 100)),
+  );
+  await tester.pumpAndSettle();
+}
 
 Widget _wrapCard(Widget child) {
   return MaterialApp(
@@ -434,11 +797,1001 @@ void main() {
         await tester.tap(find.byKey(const Key('pace-split-1-reset-button')));
         expect(resetSplitIndex, 1);
 
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-all-pace-splits-button')),
+          delta: -200.0,
+        );
         await tester.tap(find.byKey(const Key('clear-all-pace-splits-button')));
         expect(clearAllCount, 1);
 
         await tester.tap(find.byKey(const Key('pace-split-reset-unit-button')));
         expect(resetUnitCount, 1);
+      },
+    );
+  });
+
+  group('WorkbenchScreen Elevation and Pace Override end-to-end', () {
+    testWidgets(
+      'Elevation Override updates Overview gain and chart live, flattens at 0, restores on clear, and respects channel stripping across FIT/TCX/GPX/KML',
+      (tester) async {
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'hill_climb.tcx',
+            bytes: _utf8(_elevationGain70Tcx),
+          ),
+        );
+
+        await _importSource(tester, port);
+
+        // Overview starts at 70 m gain and shows no Elevation Override controls.
+        await _scrollOverviewTo(tester, find.text('Elevation Gain'));
+        expect(find.text('70 m'), findsOneWidget);
+        expect(find.byKey(const Key('elevation-override-card')), findsNothing);
+        expect(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          findsNothing,
+        );
+
+        // Edit & Channels keeps Distance Override above new cards without scrolling.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('edit-distance-override-field')),
+          findsOneWidget,
+        );
+
+        // Set Target Elevation Gain = 140 and Baseline Altitude Offset = -30.
+        final gainField = find.byKey(const Key('edit-elevation-gain-field'));
+        final offsetField =
+            find.byKey(const Key('edit-elevation-offset-field'));
+        await _scrollEditTo(tester, gainField);
+        await tester.enterText(gainField, '140');
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, offsetField);
+        await tester.enterText(offsetField, '-30');
+        await tester.pumpAndSettle();
+
+        // Overview shows 140 m gain and updated Elevation chart (70 m .. 170 m),
+        // with no Elevation Override controls on Overview.
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('elevation-override-card')), findsNothing);
+        await _scrollOverviewTo(
+          tester,
+          find.text('Elevation Gain'),
+          delta: -200.0,
+        );
+        expect(find.text('140 m'), findsOneWidget);
+
+        final eleChart = find.byKey(const Key('chart-elevation'));
+        await _scrollOverviewTo(tester, eleChart);
+        expect(eleChart, findsOneWidget);
+        expect(
+          find.descendant(of: eleChart, matching: find.text('Min 70 m')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: eleChart, matching: find.text('Max 170 m')),
+          findsOneWidget,
+        );
+
+        // Set Target Elevation Gain to 0 to flatten climbs.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, gainField, delta: -200.0);
+        await tester.enterText(gainField, '0');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        await _scrollOverviewTo(
+          tester,
+          find.text('Elevation Gain'),
+          delta: -200.0,
+        );
+        expect(find.text('0 m'), findsOneWidget);
+
+        // Clearing both Elevation Override inputs restores original 70 m gain.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-elevation-gain-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('clear-elevation-gain-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('clear-elevation-offset-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        await _scrollOverviewTo(
+          tester,
+          find.text('Elevation Gain'),
+          delta: -200.0,
+        );
+        expect(find.text('70 m'), findsOneWidget);
+
+        // Re-apply Elevation Override and strip Elevation Channel -> shows note
+        // and omits elevation from Overview and FIT/TCX/GPX/KML exports.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, gainField, delta: -200.0);
+        await tester.enterText(gainField, '140');
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, offsetField);
+        await tester.enterText(offsetField, '-30');
+        await tester.pumpAndSettle();
+
+        final eleToggle = find.byKey(const Key('channel-toggle-elevation'));
+        await _scrollEditTo(tester, eleToggle);
+        await tester.tap(eleToggle);
+        await tester.pumpAndSettle();
+
+        final strippedNote =
+            find.byKey(const Key('elevation-override-stripped-note'));
+        await _scrollEditTo(tester, strippedNote, delta: -200.0);
+        expect(strippedNote, findsOneWidget);
+
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        await _scrollOverviewTo(
+          tester,
+          find.text('Elevation Gain'),
+          delta: -200.0,
+        );
+        expect(find.text('0 m'), findsOneWidget);
+        await _scrollOverviewTo(
+          tester,
+          find.byKey(const Key('chart-elevation-unavailable')),
+        );
+        expect(
+          find.byKey(const Key('chart-elevation-unavailable')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+
+        await _saveExport(tester, 'Save FIT');
+        final fitParsed = CoreEngine.parseFit(port.lastSavedBytes!);
+        expect(
+          fitParsed.activity.availableChannels.contains(Channel.elevation),
+          isFalse,
+        );
+        expect(
+          fitParsed.activity.trackpoints.every((p) => p.elevationMeters == null),
+          isTrue,
+        );
+
+        await _selectExportFormat(tester, 'TCX');
+        await _saveExport(tester, 'Save TCX');
+        final tcxParsed = CoreEngine.parseTcx(port.lastSavedBytes!);
+        expect(
+          tcxParsed.activity.availableChannels.contains(Channel.elevation),
+          isFalse,
+        );
+        expect(
+          tcxParsed.activity.trackpoints.every((p) => p.elevationMeters == null),
+          isTrue,
+        );
+
+        await _selectExportFormat(tester, 'GPX');
+        await _saveExport(tester, 'Save GPX');
+        final gpxParsed = CoreEngine.parseGpx(port.lastSavedBytes!);
+        expect(
+          gpxParsed.activity.availableChannels.contains(Channel.elevation),
+          isFalse,
+        );
+        expect(
+          gpxParsed.activity.trackpoints.every((p) => p.elevationMeters == null),
+          isTrue,
+        );
+
+        await _selectExportFormat(tester, 'KML');
+        await _saveExport(tester, 'Save KML');
+        final kmlParsed = CoreEngine.parseKml(port.lastSavedBytes!);
+        expect(
+          kmlParsed.activity.availableChannels.contains(Channel.elevation),
+          isFalse,
+        );
+        expect(
+          kmlParsed.activity.trackpoints.every((p) => p.elevationMeters == null),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'Missing-elevation GPX climb synthesis updates Overview from chart-elevation-unavailable to chart-elevation',
+      (tester) async {
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'flat_run.gpx',
+            bytes: _utf8(_missingElevationGpx),
+          ),
+        );
+
+        await _importSource(tester, port);
+
+        await _scrollOverviewTo(
+          tester,
+          find.byKey(const Key('chart-elevation-unavailable')),
+        );
+        expect(
+          find.byKey(const Key('chart-elevation-unavailable')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        final gainField = find.byKey(const Key('edit-elevation-gain-field'));
+        await _scrollEditTo(tester, gainField);
+        await tester.enterText(gainField, '120');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('chart-elevation-unavailable')),
+          findsNothing,
+        );
+        final eleChart = find.byKey(const Key('chart-elevation'));
+        await _scrollOverviewTo(tester, eleChart);
+        expect(eleChart, findsOneWidget);
+        expect(
+          find.descendant(of: eleChart, matching: find.text('Max 120 m')),
+          findsOneWidget,
+        );
+        await _scrollOverviewTo(
+          tester,
+          find.text('Elevation Gain'),
+          delta: -200.0,
+        );
+        expect(find.text('120 m'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Pace Override updates Overview duration/pace/laps/chart live, preserves per-split overrides across distance edits, rejects 0:00, and restores timestamps on reset/clear',
+      (tester) async {
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+        );
+
+        await _importSource(tester, port);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        final paceCard = find.byKey(const Key('pace-override-card'));
+        await _scrollEditTo(tester, paceCard);
+
+        final overallMin = find.byKey(const Key('pace-overall-min-field'));
+        final overallSec = find.byKey(const Key('pace-overall-sec-field'));
+        await tester.enterText(overallMin, '5');
+        await tester.pumpAndSettle();
+        await tester.enterText(overallSec, '00');
+        await tester.pumpAndSettle();
+
+        // Overview updates Duration, Average Pace, Lap table, and Pace chart,
+        // without rendering any Pace Override edit controls.
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('pace-override-card')), findsNothing);
+        expect(find.byKey(const Key('pace-overall-min-field')), findsNothing);
+        expect(find.byKey(const Key('pace-split-row-1')), findsNothing);
+
+        await _scrollOverviewTo(tester, find.text('Average Pace'));
+        expect(find.text('12:30'), findsOneWidget);
+        expect(find.text('5:00 /km'), findsWidgets);
+
+        final paceChart = find.byKey(const Key('chart-pace'));
+        await _scrollOverviewTo(tester, paceChart);
+        expect(
+          find.descendant(
+            of: paceChart,
+            matching: find.textContaining('Avg 5:00 /km'),
+          ),
+          findsOneWidget,
+        );
+
+        final lapTable = find.byKey(const Key('lap-breakdown-table'));
+        await _scrollOverviewTo(tester, lapTable);
+        expect(
+          find.descendant(of: lapTable, matching: find.text('05:00')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: lapTable, matching: find.text('07:30')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: lapTable, matching: find.text('5:00 /km')),
+          findsNWidgets(2),
+        );
+
+        // Verify 0:00 is rejected in Overall mode.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, overallMin);
+        await tester.enterText(overallMin, '0');
+        await tester.pumpAndSettle();
+        await tester.enterText(overallSec, '00');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pace-overall-error-text')),
+          findsOneWidget,
+        );
+        expect(find.text('Pace must be greater than 0:00'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('clear-pace-override-button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pace-overall-error-text')),
+          findsNothing,
+        );
+
+        // Switch to Per Pace Split mode: 3 rows including 0.50 km trailing partial.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-override-mode-selector')),
+        );
+        await tester.tap(find.text('Per Pace Split'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-3')),
+            matching: find.text('0.50 km'),
+          ),
+          findsOneWidget,
+        );
+
+        // Override Split 1 (4:30) and Split 3 (5:30).
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-3-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-sec-field')),
+          '30',
+        );
+        await tester.pumpAndSettle();
+
+        // 270s (Split 1) + 360s (Split 2 natural) + 165s (Split 3) = 795s (13:15), avg 5:18 /km.
+        final summaryRow = find.byKey(const Key('pace-split-summary-row'));
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('5:18 /km'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('13:15'),
+          ),
+          findsOneWidget,
+        );
+
+        // Increase Distance Override to 3.20 km -> Split 1 & Split 3 preserved,
+        // Split 4 added at natural pace.
+        final distanceField =
+            find.byKey(const Key('edit-distance-override-field'));
+        await _scrollEditTo(tester, distanceField, delta: -200.0);
+        await tester.enterText(distanceField, '3.20');
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-row-4')),
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-4')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-4')),
+            matching: find.text('0.20 km'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          '4',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-sec-field')),
+              )
+              .controller
+              ?.text,
+          '30',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-3-min-field')),
+              )
+              .controller
+              ?.text,
+          '5',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-3-sec-field')),
+              )
+              .controller
+              ?.text,
+          '30',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-4-min-field')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+        expect(
+          find.byKey(const Key('pace-split-4-reset-button')),
+          findsNothing,
+        );
+
+        // Decrease Distance Override to 1.50 km -> Split 3 drops while Split 1 remains.
+        await _scrollEditTo(tester, distanceField, delta: -200.0);
+        await tester.enterText(distanceField, '1.50');
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-row-2')),
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          '4',
+        );
+
+        // Clear Distance Override -> back to 2.50 km; Split 3 was pruned so it starts natural.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-distance-override-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('clear-distance-override-button')));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-row-3')),
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-3-min-field')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+
+        // Verify 0:00 is rejected in Per Pace Split mode without changing duration.
+        await tester.enterText(
+          find.byKey(const Key('pace-split-2-min-field')),
+          '0',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-2-sec-field')),
+          '00',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Pace must be greater than 0:00'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('13:30'),
+          ),
+          findsOneWidget,
+        );
+
+        // Per-row reset on Split 1 clears it; clear-all restores original 15:00 timestamps.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-reset-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('pace-split-1-reset-button')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('15:00'),
+          ),
+          findsOneWidget,
+        );
+
+        // Re-override Split 1, then Clear All restores original timestamps on export.
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('13:30'),
+          ),
+          findsOneWidget,
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-all-pace-splits-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('clear-all-pace-splits-button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: summaryRow,
+            matching: find.textContaining('15:00'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        await _saveExport(tester, 'Save FIT');
+        final fitParsed = CoreEngine.parseFit(port.lastSavedBytes!);
+        expect(fitParsed.summary.duration, const Duration(minutes: 15));
+      },
+    );
+
+    testWidgets(
+      'Zero-distance indoor activity unlocks Pace Override with Distance Override, surfaces GPX/KML skewed-pace warning, and exports retimed timestamps and altitudes across FIT/TCX/GPX/KML',
+      (tester) async {
+        final indoorPort = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'indoor_treadmill.tcx',
+            bytes: _utf8(_indoorZeroDistanceTcx),
+          ),
+        );
+
+        await _importSource(tester, indoorPort);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-override-disabled-hint')),
+        );
+        expect(
+          find.byKey(const Key('pace-override-disabled-hint')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-min-field')))
+              .enabled,
+          isFalse,
+        );
+
+        // Positive Distance Override unlocks Pace Override.
+        final distanceField =
+            find.byKey(const Key('edit-distance-override-field'));
+        await _scrollEditTo(tester, distanceField, delta: -200.0);
+        await tester.enterText(distanceField, '5.00');
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-min-field')),
+        );
+        expect(
+          find.byKey(const Key('pace-override-disabled-hint')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-min-field')))
+              .enabled,
+          isTrue,
+        );
+
+        // Set Overall Pace = 5:00 /km (5.0 km -> 25:00) and Elevation Override.
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '00',
+        );
+        await tester.pumpAndSettle();
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-gain-field')),
+          delta: -200.0,
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '80',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '+15',
+        );
+        await tester.pumpAndSettle();
+
+        // Export tab surfaces paired skewed-pace warning for GPX & KML and exports FIT & TCX.
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+
+        await _selectExportFormat(tester, 'GPX');
+        final gpxWarn = find.byKey(const Key('gpx-distance-override-warning'));
+        expect(gpxWarn, findsOneWidget);
+        expect(
+          find.descendant(of: gpxWarn, matching: find.textContaining('skew')),
+          findsOneWidget,
+        );
+
+        await _selectExportFormat(tester, 'KML');
+        final kmlWarn = find.byKey(const Key('kml-distance-override-warning'));
+        expect(kmlWarn, findsOneWidget);
+        expect(
+          find.descendant(of: kmlWarn, matching: find.textContaining('skew')),
+          findsOneWidget,
+        );
+
+        await _selectExportFormat(tester, 'FIT');
+        await _saveExport(tester, 'Save FIT');
+        final indoorFit = CoreEngine.parseFit(indoorPort.lastSavedBytes!);
+        expect(indoorFit.summary.duration, const Duration(minutes: 25));
+        expect(indoorFit.summary.gpsDistanceMeters, closeTo(5000.0, 0.5));
+        expect(
+          indoorFit.activity.trackpoints.first.elevationMeters,
+          closeTo(25.0, 0.5),
+        );
+        expect(
+          indoorFit.activity.trackpoints.last.elevationMeters,
+          closeTo(105.0, 0.5),
+        );
+
+        await _selectExportFormat(tester, 'TCX');
+        await _saveExport(tester, 'Save TCX');
+        final indoorTcx = CoreEngine.parseTcx(indoorPort.lastSavedBytes!);
+        expect(indoorTcx.summary.duration, const Duration(minutes: 25));
+        expect(indoorTcx.summary.gpsDistanceMeters, closeTo(5000.0, 0.5));
+        expect(
+          indoorTcx.activity.trackpoints.first.elevationMeters,
+          closeTo(25.0, 0.5),
+        );
+        expect(
+          indoorTcx.activity.trackpoints.last.elevationMeters,
+          closeTo(105.0, 0.5),
+        );
+
+        // Verify GPS-backed FIT, TCX, GPX, and KML all export retimed timestamps and altitudes.
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+        indoorPort.nextPickedFile = PickedSourceFile(
+          fileName: 'outdoor_2km.tcx',
+          bytes: _utf8(_outdoor2kmTcx),
+        );
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('edit-distance-override-field')),
+          '3.00',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '60',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '+20',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '30',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+
+        await _saveExport(tester, 'Save FIT');
+        final outFit = CoreEngine.parseFit(indoorPort.lastSavedBytes!);
+        expect(outFit.summary.duration, const Duration(seconds: 810));
+        expect(
+          outFit.activity.trackpoints.first.elevationMeters,
+          closeTo(30.0, 0.5),
+        );
+        expect(
+          outFit.activity.trackpoints.last.elevationMeters,
+          closeTo(90.0, 0.5),
+        );
+
+        await _selectExportFormat(tester, 'TCX');
+        await _saveExport(tester, 'Save TCX');
+        final outTcx = CoreEngine.parseTcx(indoorPort.lastSavedBytes!);
+        expect(outTcx.summary.duration, const Duration(seconds: 810));
+        expect(
+          outTcx.activity.trackpoints.first.elevationMeters,
+          closeTo(30.0, 0.5),
+        );
+        expect(
+          outTcx.activity.trackpoints.last.elevationMeters,
+          closeTo(90.0, 0.5),
+        );
+
+        await _selectExportFormat(tester, 'GPX');
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('gpx-distance-override-warning')),
+            matching: find.textContaining('skew'),
+          ),
+          findsOneWidget,
+        );
+        await _saveExport(tester, 'Save GPX');
+        final outGpx = CoreEngine.parseGpx(indoorPort.lastSavedBytes!);
+        expect(outGpx.summary.duration, const Duration(seconds: 810));
+        expect(
+          outGpx.activity.trackpoints.first.elevationMeters,
+          closeTo(30.0, 0.2),
+        );
+        expect(
+          outGpx.activity.trackpoints.last.elevationMeters,
+          closeTo(90.0, 0.2),
+        );
+
+        await _selectExportFormat(tester, 'KML');
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('kml-distance-override-warning')),
+            matching: find.textContaining('skew'),
+          ),
+          findsOneWidget,
+        );
+        await _saveExport(tester, 'Save KML');
+        final outKml = CoreEngine.parseKml(indoorPort.lastSavedBytes!);
+        expect(outKml.summary.duration, const Duration(seconds: 810));
+        expect(
+          outKml.activity.trackpoints.first.elevationMeters,
+          closeTo(30.0, 0.2),
+        );
+        expect(
+          outKml.activity.trackpoints.last.elevationMeters,
+          closeTo(90.0, 0.2),
+        );
+      },
+    );
+
+    testWidgets(
+      'UnitSystem switch reformats elevation and overall pace inputs and surfaces per-split mismatch banner until reset',
+      (tester) async {
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+        );
+
+        await _importSource(tester, port);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '100',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '-30',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '00',
+        );
+        await tester.pumpAndSettle();
+
+        // Switch UnitSystem to Imperial via Settings.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-gain-field')),
+              )
+              .controller
+              ?.text,
+          '328.1',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-offset-field')),
+              )
+              .controller
+              ?.text,
+          '-98.4',
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-min-field')))
+              .controller
+              ?.text,
+          '8',
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-sec-field')))
+              .controller
+              ?.text,
+          '03',
+        );
+
+        // Switch back to Metric, enter Per Pace Split override, then switch to Imperial.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Metric'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Per Pace Split'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          delta: -200.0,
+        );
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          '4',
+        );
+
+        await tester.tap(find.byKey(const Key('pace-split-reset-unit-button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('1.00 mi'),
+          ),
+          findsOneWidget,
+        );
       },
     );
   });
