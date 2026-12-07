@@ -157,11 +157,140 @@ void main() {
       },
     );
   });
+
+  group('iOS security and reliability contracts', () {
+    const appDelegatePath = 'ios/Runner/AppDelegate.swift';
+    const sceneDelegatePath = 'ios/Runner/SceneDelegate.swift';
+
+    test(
+      'AppDelegate filters non-file URLs, delegates non-file URLs to super, caps batch bytes, and guards post-timeout HealthKit queries',
+      () {
+        final source = File(appDelegatePath).readAsStringSync();
+
+        // Uniform 100 MB aggregate batch cap in IncomingFilesCoordinator.
+        final coordinatorSection = _extractSwiftBlock(
+          source,
+          'final class IncomingFilesCoordinator',
+        );
+        expect(
+          coordinatorSection,
+          contains('maxBatchBytes = 100 * 1024 * 1024'),
+        );
+        final extractBatchSection = _extractSwiftMethod(
+          coordinatorSection,
+          'extractBatch',
+        );
+        final mergeInitialBatchSection = _extractSwiftMethod(
+          coordinatorSection,
+          'mergeInitialBatch',
+        );
+        expect(extractBatchSection, contains('maxBatchBytes'));
+        expect(mergeInitialBatchSection, contains('maxBatchBytes'));
+
+        // AppDelegate checks url.isFileURL in both launch and open URL handlers,
+        // and delegates non-file URLs to super.application(app, open: url, options: options).
+        final appDelegateSection = _extractSwiftBlock(
+          source,
+          'class AppDelegate:',
+        );
+        final didFinishLaunchingSection = _extractSwiftMethodBySignature(
+          appDelegateSection,
+          'didFinishLaunchingWithOptions',
+        );
+        final openUrlSection = _extractSwiftMethodBySignature(
+          appDelegateSection,
+          'open url: URL',
+        );
+        expect(didFinishLaunchingSection, contains('url.isFileURL'));
+        expect(openUrlSection, contains('url.isFileURL'));
+        expect(
+          openUrlSection,
+          contains('super.application(app, open: url, options: options)'),
+        );
+
+        // HealthKitBridge executeTracked guards didFinish under stateLock before executing queries.
+        final workoutPayloadSection = _extractSwiftMethod(
+          source,
+          'handleReadWorkoutPayload',
+        );
+        final biometricsSection = _extractSwiftMethod(
+          source,
+          'handleReadBiometrics',
+        );
+        for (final methodSection in [workoutPayloadSection, biometricsSection]) {
+          final executeTrackedSection = _extractSwiftMethod(
+            methodSection,
+            'executeTracked',
+          );
+          expect(executeTrackedSection, isNotEmpty);
+          expect(executeTrackedSection, contains('stateLock.lock()'));
+          expect(executeTrackedSection, contains('if didFinish'));
+          expect(executeTrackedSection, contains('stateLock.unlock()'));
+          final didFinishIndex = executeTrackedSection.indexOf('if didFinish');
+          final executeIndex = executeTrackedSection.indexOf(
+            'healthStore.execute(query)',
+          );
+          expect(didFinishIndex, greaterThanOrEqualTo(0));
+          expect(executeIndex, greaterThan(didFinishIndex));
+        }
+      },
+    );
+
+    test(
+      'SceneDelegate filters urlContexts with isFileURL before forwarding to IncomingFilesCoordinator',
+      () {
+        final source = File(sceneDelegatePath).readAsStringSync();
+
+        final willConnectSection = _extractSwiftMethodBySignature(
+          source,
+          'willConnectTo session: UISceneSession',
+        );
+        final openContextsSection = _extractSwiftMethodBySignature(
+          source,
+          'openURLContexts URLContexts: Set<UIOpenURLContext>',
+        );
+
+        expect(willConnectSection, contains('isFileURL'));
+        expect(
+          willConnectSection.indexOf('isFileURL'),
+          lessThan(willConnectSection.indexOf('handleIncomingUrls')),
+        );
+
+        expect(openContextsSection, contains('isFileURL'));
+        expect(
+          openContextsSection.indexOf('isFileURL'),
+          lessThan(openContextsSection.indexOf('handleIncomingUrls')),
+        );
+      },
+    );
+  });
+
+  group('CI workflow security and reliability contracts', () {
+    const workflowPath = '.github/workflows/build-apk.yml';
+
+    test(
+      'build-apk workflow declares timeout-minutes under jobs.build-apk and omits FIREBASE_IOS_API_KEY',
+      () {
+        final source = File(workflowPath).readAsStringSync();
+
+        final buildApkJobMatch = RegExp(
+          r'^\s{2}build-apk:\s*$([\s\S]*?)(?=^\s{2}[a-zA-Z0-9_-]+:\s*$|\z)',
+          multiLine: true,
+        ).firstMatch(source);
+        expect(buildApkJobMatch, isNotNull);
+        final buildApkJobBody = buildApkJobMatch!.group(1)!;
+        expect(
+          buildApkJobBody,
+          matches(RegExp(r'^\s{4}timeout-minutes:\s*\d+', multiLine: true)),
+        );
+
+        expect(source, isNot(contains('FIREBASE_IOS_API_KEY')));
+      },
+    );
+  });
 }
 
-String _extractKotlinMethod(String source, String methodName) {
-  final start = source.indexOf('fun $methodName(');
-  if (start < 0) return '';
+String _extractBraceBlock(String source, int start) {
   final braceStart = source.indexOf('{', start);
   if (braceStart < 0) return '';
   var depth = 0;
@@ -177,4 +306,30 @@ String _extractKotlinMethod(String source, String methodName) {
     }
   }
   return source.substring(start);
+}
+
+String _extractKotlinMethod(String source, String methodName) {
+  final start = source.indexOf('fun $methodName(');
+  if (start < 0) return '';
+  return _extractBraceBlock(source, start);
+}
+
+String _extractSwiftBlock(String source, String anchor) {
+  final start = source.indexOf(anchor);
+  if (start < 0) return '';
+  return _extractBraceBlock(source, start);
+}
+
+String _extractSwiftMethod(String source, String methodName) {
+  final start = source.indexOf('func $methodName(');
+  if (start < 0) return '';
+  return _extractBraceBlock(source, start);
+}
+
+String _extractSwiftMethodBySignature(String source, String signatureSnippet) {
+  final snippetIndex = source.indexOf(signatureSnippet);
+  if (snippetIndex < 0) return '';
+  final funcStart = source.lastIndexOf('func ', snippetIndex);
+  if (funcStart < 0) return '';
+  return _extractBraceBlock(source, funcStart);
 }
