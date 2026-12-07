@@ -190,32 +190,28 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     if (initialPace != null) {
       _paceOverrideMode = initialPace.mode;
       _overallPaceSecondsPerKm = initialPace.overallPaceSecondsPerKm;
+      _splitPacesSecondsPerKm.addAll(initialPace.splitPacesSecondsPerKm);
       _paceSplitLengthMeters =
-          initialPace.splitLengthMeters.isFinite &&
+          initialPace.splitPacesSecondsPerKm.isNotEmpty &&
+                  initialPace.splitLengthMeters.isFinite &&
                   initialPace.splitLengthMeters > 0
               ? initialPace.splitLengthMeters
               : unitSplitLengthMeters(widget.unitSystem);
-      _splitPacesSecondsPerKm.addAll(initialPace.splitPacesSecondsPerKm);
     } else {
       _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
     }
 
+    _overallPaceMinController = TextEditingController();
+    _overallPaceSecController = TextEditingController();
     if (_overallPaceSecondsPerKm != null &&
         _overallPaceSecondsPerKm!.isFinite &&
         _overallPaceSecondsPerKm! > 0) {
-      final formattedOverall = splitPaceMinutesSeconds(
+      _setPaceControllers(
+        _overallPaceMinController,
+        _overallPaceSecController,
         _overallPaceSecondsPerKm!,
         units: widget.unitSystem,
       );
-      _overallPaceMinController = TextEditingController(
-        text: '${formattedOverall.minutes}',
-      );
-      _overallPaceSecController = TextEditingController(
-        text: formattedOverall.seconds.toString().padLeft(2, '0'),
-      );
-    } else {
-      _overallPaceMinController = TextEditingController();
-      _overallPaceSecController = TextEditingController();
     }
 
     if (initialEdit?.clearCalories == true) {
@@ -253,12 +249,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     for (final entry in _splitPacesSecondsPerKm.entries) {
       final pair = _splitPaceControllers[entry.key];
       if (pair != null && entry.value.isFinite && entry.value > 0) {
-        final formatted = splitPaceMinutesSeconds(
+        _setPaceControllers(
+          pair.min,
+          pair.sec,
           entry.value,
           units: _splitDisplayUnits,
         );
-        pair.min.text = '${formatted.minutes}';
-        pair.sec.text = formatted.seconds.toString().padLeft(2, '0');
       }
     }
 
@@ -295,22 +291,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         _elevationOffsetErrorText = null;
       }
       if (_overallPaceSecondsPerKm != null) {
-        final formatted = splitPaceMinutesSeconds(
+        _setPaceControllers(
+          _overallPaceMinController,
+          _overallPaceSecController,
           _overallPaceSecondsPerKm!,
           units: widget.unitSystem,
         );
-        _overallPaceMinController.text = '${formatted.minutes}';
-        _overallPaceSecController.text =
-            formatted.seconds.toString().padLeft(2, '0');
         _overallPaceInvalidZero = false;
       }
-      if (_splitPacesSecondsPerKm.isEmpty) {
-        final nextSplitLength = unitSplitLengthMeters(widget.unitSystem);
-        if ((_paceSplitLengthMeters - nextSplitLength).abs() > 1.0) {
-          _paceSplitLengthMeters = nextSplitLength;
-          _clearSplitPaceState();
-          _syncSplitPaceControllers(_currentSplitCount());
-        }
+      if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _clearSplitPaceState();
+        _syncSplitPaceControllers(_currentSplitCount());
       }
     }
   }
@@ -771,10 +763,24 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           ? UnitSystem.imperial
           : UnitSystem.metric;
 
-  bool get _hasSplitUnitMismatch =>
+  bool get _isSplitLengthMismatched =>
       (_paceSplitLengthMeters - unitSplitLengthMeters(widget.unitSystem))
           .abs() >
       1.0;
+
+  bool get _hasSplitUnitMismatch =>
+      _splitPacesSecondsPerKm.isNotEmpty && _isSplitLengthMismatched;
+
+  static void _setPaceControllers(
+    TextEditingController minController,
+    TextEditingController secController,
+    double secondsPerKm, {
+    required UnitSystem units,
+  }) {
+    final formatted = splitPaceMinutesSeconds(secondsPerKm, units: units);
+    minController.text = '${formatted.minutes}';
+    secController.text = formatted.seconds.toString().padLeft(2, '0');
+  }
 
   bool _isPaceOverrideEnabledFor(Activity activity) {
     if (activity.trackpoints.length < 2) return false;
@@ -849,13 +855,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _pruneOutOfRangeSplitOverrides([Activity? activity]) {
-    final splitCount = _currentSplitCount(activity);
+    var splitCount = _currentSplitCount(activity);
     _splitPacesSecondsPerKm.removeWhere(
       (index, _) => index < 1 || index > splitCount,
     );
     _invalidZeroSplitIndices.removeWhere(
       (index) => index < 1 || index > splitCount,
     );
+    if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+      _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+      _clearSplitPaceState();
+      splitCount = _currentSplitCount(activity);
+    }
     _syncSplitPaceControllers(splitCount);
   }
 
@@ -983,15 +994,22 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onDistanceOverrideChanged(String raw) {
+    final previousDistance = _distanceOverrideMeters;
+    final parsed = parseDistanceOverrideMeters(
+      raw,
+      units: widget.unitSystem,
+    );
+    final changed = parsed != previousDistance;
     setState(() {
-      _distanceOverrideMeters = parseDistanceOverrideMeters(
-        raw,
-        units: widget.unitSystem,
-      );
-      _pruneOutOfRangeSplitOverrides();
+      _distanceOverrideMeters = parsed;
+      if (changed) {
+        _pruneOutOfRangeSplitOverrides();
+      }
     });
-    _recomputeEffectiveGeometry(_buildEffectiveActivity());
-    _scheduleSessionEdited();
+    if (changed) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _clearDistanceOverride() {
@@ -1005,6 +1023,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onElevationGainChanged(String raw) {
+    final previousGain = _elevationGainOverrideMeters;
     final trimmed = raw.trim();
     final parsed =
         parseElevationGainMeters(trimmed, units: widget.unitSystem);
@@ -1014,8 +1033,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           ? 'Enter 0 or a positive number'
           : null;
     });
-    _recomputeEffectiveGeometry(_buildEffectiveActivity());
-    _scheduleSessionEdited();
+    if (parsed != previousGain) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _clearElevationGain() {
@@ -1029,6 +1050,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onElevationOffsetChanged(String raw) {
+    final previousOffset = _elevationOffsetMeters;
     final trimmed = raw.trim();
     final parsed =
         parseElevationOffsetMeters(trimmed, units: widget.unitSystem);
@@ -1040,8 +1062,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
               ? 'Enter a valid number'
               : null;
     });
-    _recomputeEffectiveGeometry(_buildEffectiveActivity());
-    _scheduleSessionEdited();
+    if (parsed != previousOffset) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _clearElevationOffset() {
@@ -1067,6 +1091,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _onOverallPaceChanged() {
+    final previousPace = _overallPaceSecondsPerKm;
     final minRaw = _overallPaceMinController.text;
     final secRaw = _overallPaceSecController.text;
     final isZero = _isZeroPaceInput(minRaw, secRaw);
@@ -1079,8 +1104,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _overallPaceInvalidZero = isZero;
       _overallPaceSecondsPerKm = parsed;
     });
-    _recomputeEffectiveGeometry(_buildEffectiveActivity());
-    _scheduleSessionEdited();
+    if (parsed != previousPace) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _clearOverallPaceOverride() {
@@ -1097,6 +1124,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   void _onSplitPaceChanged(int splitIndex) {
     final pair = _splitPaceControllers[splitIndex];
     if (pair == null) return;
+    final previousPace = _splitPacesSecondsPerKm[splitIndex];
     final minRaw = pair.min.text;
     final secRaw = pair.sec.text;
     final isZero = _isZeroPaceInput(minRaw, secRaw);
@@ -1105,6 +1133,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       secondsRaw: secRaw,
       units: _splitDisplayUnits,
     );
+    final nextPace = isZero ? null : parsed;
     setState(() {
       if (isZero) {
         _invalidZeroSplitIndices.add(splitIndex);
@@ -1118,8 +1147,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         }
       }
     });
-    _recomputeEffectiveGeometry(_buildEffectiveActivity());
-    _scheduleSessionEdited();
+    if (nextPace != previousPace) {
+      _recomputeEffectiveGeometry(_buildEffectiveActivity());
+      _scheduleSessionEdited();
+    }
   }
 
   void _resetSplitPace(int splitIndex) {
@@ -1129,6 +1160,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       _invalidZeroSplitIndices.remove(splitIndex);
       pair?.min.clear();
       pair?.sec.clear();
+      if (_splitPacesSecondsPerKm.isEmpty && _isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _clearSplitPaceState();
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
     });
     _recomputeEffectiveGeometry(_buildEffectiveActivity());
     _notifySessionEdited();
@@ -1144,7 +1180,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _clearAllSplitPaces() {
-    setState(_clearSplitPaceState);
+    setState(() {
+      _clearSplitPaceState();
+      if (_isSplitLengthMismatched) {
+        _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+        _syncSplitPaceControllers(_currentSplitCount());
+      }
+    });
     _recomputeEffectiveGeometry(_buildEffectiveActivity());
     _notifySessionEdited();
   }
@@ -1298,14 +1340,15 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       distanceOverrideMeters: _distanceOverrideMeters,
     );
     final isPaceOverrideEnabled = _isPaceOverrideEnabled;
-    final paceSplits = isPaceOverrideEnabled
-        ? CoreEngine.computePaceSplits(
-            _activeResult.activity,
-            distanceOverrideMeters: _distanceOverrideMeters,
-            paceOverride: _currentPaceOverride,
-            splitLengthMeters: _paceSplitLengthMeters,
-          )
-        : const <PaceSplit>[];
+    final paceSplits =
+        isPaceOverrideEnabled && _paceOverrideMode == PaceOverrideMode.perSplit
+            ? CoreEngine.computePaceSplits(
+                _activeResult.activity,
+                distanceOverrideMeters: _distanceOverrideMeters,
+                paceOverride: _currentPaceOverride,
+                splitLengthMeters: _paceSplitLengthMeters,
+              )
+            : const <PaceSplit>[];
     final splitMinutesControllers = {
       for (final entry in _splitPaceControllers.entries)
         entry.key: entry.value.min,

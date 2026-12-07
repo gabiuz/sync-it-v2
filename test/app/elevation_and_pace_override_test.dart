@@ -8,6 +8,7 @@ import 'package:gpx_lab/app/activity_formatters.dart';
 import 'package:gpx_lab/app/elevation_override_card.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/app/pace_override_card.dart';
+import 'package:gpx_lab/app/workbench_screen.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/auth_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
@@ -868,14 +869,17 @@ void main() {
         await tester.tap(find.byKey(const Key('pace-split-1-reset-button')));
         expect(resetSplitIndex, 1);
 
-        await _scrollEditTo(
-          tester,
+        await tester.ensureVisible(
           find.byKey(const Key('clear-all-pace-splits-button')),
-          delta: -200.0,
         );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('clear-all-pace-splits-button')));
         expect(clearAllCount, 1);
 
+        await tester.ensureVisible(
+          find.byKey(const Key('pace-split-reset-unit-button')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('pace-split-reset-unit-button')));
         expect(resetUnitCount, 1);
       },
@@ -2393,6 +2397,387 @@ void main() {
               ?.text,
           '40',
         );
+      },
+    );
+
+    testWidgets(
+      'reopening Overall-only session after Metric->Imperial has no split mismatch and clearing/resetting mismatched splits realigns to current UnitSystem',
+      (tester) async {
+        const account = AuthAccount(
+          id: 'acct-overall-only-1',
+          email: 'overall@example.com',
+          displayName: 'Overall Runner',
+        );
+        final authPort = _InMemoryAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(account),
+          signInAccount: account,
+        );
+        addTearDown(authPort.dispose);
+
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+        );
+
+        await _importSource(tester, port, authPort: authPort);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Save an Overall-only Pace Override in Metric (no per-split overrides).
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '00',
+        );
+        await tester.pump();
+
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+
+        final savedSessions = CoreEngine.decodeRecentSessions(
+          port.recentSessionsIndexForAccount(account.id)!,
+        );
+        expect(savedSessions, hasLength(1));
+        final savedSession = savedSessions.single;
+        expect(savedSession.edit.paceOverride?.mode, PaceOverrideMode.overall);
+        expect(savedSession.edit.paceOverride?.splitPacesSecondsPerKm, isEmpty);
+
+        // Switch app UnitSystem from Metric to Imperial on Start screen.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        // Reopen the Overall-only saved session under Imperial.
+        await tester.tap(
+          find.byKey(Key('recent-session-card-${savedSession.id}')),
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Toggle to Per Pace Split -> should render 1 mi slices with NO mismatch banner.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-override-mode-selector')),
+        );
+        await tester.tap(find.text('Per Pace Split'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsNothing,
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-row-2')),
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('1.00 mi'),
+          ),
+          findsOneWidget,
+        );
+
+        // Create a genuine per-split unit mismatch (Metric splits, then switch to Imperial)
+        // and verify Clear All clears the banner and realigns slices to 1 mi.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Metric'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-sec-field')),
+          delta: -200.0,
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-3-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-sec-field')),
+          '00',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          delta: -200.0,
+        );
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsOneWidget,
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-all-pace-splits-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('clear-all-pace-splits-button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('1.00 mi'),
+          ),
+          findsOneWidget,
+        );
+
+        // Repeat mismatch with two splits and verify resetting the last remaining split
+        // clears the mismatch banner and realigns slices to 1 mi.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Metric'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-2-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-2-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-2-sec-field')),
+          '45',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          delta: -200.0,
+        );
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsOneWidget,
+        );
+
+        // Resetting Split 1 leaves Split 2 overridden, so mismatch banner remains.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-reset-button')),
+        );
+        await tester.tap(find.byKey(const Key('pace-split-1-reset-button')));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          delta: -200.0,
+        );
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsOneWidget,
+        );
+
+        // Resetting the last remaining split (Split 2) clears the banner and realigns to 1 mi.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-2-reset-button')),
+        );
+        await tester.tap(find.byKey(const Key('pace-split-2-reset-button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+          findsNothing,
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-row-1')),
+          delta: -200.0,
+        );
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('1.00 mi'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'override inputs skip redundant session edits when canonical override value is unchanged',
+      (tester) async {
+        final parseResult = CoreEngine.parseTcx(_utf8(_twoLap2500mTcx));
+        final port = _InMemoryPlatformIoPort();
+        var sessionEditCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: WorkbenchScreen(
+              sourceFileName: 'two_lap_2500.tcx',
+              initialResult: parseResult,
+              platformIoPort: port,
+              onClose: () {},
+              onSessionEdited: (_) => sessionEditCount++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Typing invalid / no-op values when overrides are null should not emit session edits.
+        await tester.enterText(
+          find.byKey(const Key('edit-distance-override-field')),
+          'abc',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '-5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '-',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '0',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '00',
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(
+          find.byKey(const Key('pace-overall-error-text')),
+          findsOneWidget,
+        );
+        expect(sessionEditCount, 0);
+
+        // Entering a valid overall pace fires one session edit; re-entering equivalent text does not.
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '5',
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(sessionEditCount, 1);
+
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '05',
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(sessionEditCount, 1);
+
+        // Entering 0:00 in a split row shows error text without emitting a session edit.
+        await tester.tap(find.text('Per Pace Split'));
+        await tester.pumpAndSettle();
+        final countAfterModeSwitch = sessionEditCount;
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '0',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '00',
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('Pace must be greater than 0:00'),
+          ),
+          findsOneWidget,
+        );
+        expect(sessionEditCount, countAfterModeSwitch);
       },
     );
   });
