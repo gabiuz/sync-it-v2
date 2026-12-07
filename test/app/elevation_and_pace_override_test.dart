@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,6 +9,7 @@ import 'package:gpx_lab/app/elevation_override_card.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/app/pace_override_card.dart';
 import 'package:gpx_lab/core/core_engine.dart';
+import 'package:gpx_lab/port/auth_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
 
 import 'test_helpers.dart';
@@ -15,11 +17,36 @@ import 'test_helpers.dart';
 class _InMemoryPlatformIoPort
     with InMemoryRecentSessionsPortMixin
     implements PlatformIoPort {
-  _InMemoryPlatformIoPort({this.nextPickedFile});
+  _InMemoryPlatformIoPort({
+    this.nextPickedFile,
+    this.healthAvailability = HealthPlatformAvailability.unavailable,
+    this.biometricsPermission = HealthPermissionStatus.unavailable,
+    this.biometricsPayload,
+  });
 
   PickedSourceFile? nextPickedFile;
+  HealthPlatformAvailability healthAvailability;
+  HealthPermissionStatus biometricsPermission;
+  HealthBiometricsPayload? biometricsPayload;
   String? lastSavedFileName;
   Uint8List? lastSavedBytes;
+
+  @override
+  Future<HealthPlatformAvailability> checkHealthAvailability() async =>
+      healthAvailability;
+
+  @override
+  Future<HealthPermissionStatus> requestHealthBiometricsPermissions() async =>
+      biometricsPermission;
+
+  @override
+  Future<HealthBiometricsPayload> readHealthBiometrics({
+    required DateTime startTime,
+    required DateTime endTime,
+    Duration edgeTolerance = const Duration(seconds: 30),
+  }) async =>
+      biometricsPayload ??
+      HealthBiometricsPayload(startTime: startTime, endTime: endTime);
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => nextPickedFile;
@@ -57,6 +84,47 @@ class _InMemoryPlatformIoPort
 
   @override
   Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
+}
+
+class _InMemoryAuthPort implements AuthPort {
+  _InMemoryAuthPort({
+    required this.isHistoryGatingActive,
+    AuthState initialState = const AuthState.guest(),
+    this.signInAccount,
+  }) : _currentState = initialState;
+
+  @override
+  final bool isHistoryGatingActive;
+
+  final AuthAccount? signInAccount;
+  AuthState _currentState;
+  final StreamController<AuthState> _controller =
+      StreamController<AuthState>.broadcast();
+
+  Future<void> dispose() => _controller.close();
+
+  @override
+  AuthState get currentState => _currentState;
+
+  @override
+  Stream<AuthState> get authStateChanges => _controller.stream;
+
+  @override
+  Future<AuthSignInResult> signIn() async {
+    final account = signInAccount;
+    if (account == null) {
+      return const AuthSignInResult(outcome: AuthSignInOutcome.unavailable);
+    }
+    _currentState = AuthState.signedIn(account);
+    _controller.add(_currentState);
+    return const AuthSignInResult(outcome: AuthSignInOutcome.signedIn);
+  }
+
+  @override
+  Future<void> signOut() async {
+    _currentState = const AuthState.guest();
+    _controller.add(_currentState);
+  }
 }
 
 Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));
@@ -278,9 +346,12 @@ const _outdoor2kmTcx = '''<?xml version="1.0" encoding="UTF-8"?>
 
 Future<void> _importSource(
   WidgetTester tester,
-  _InMemoryPlatformIoPort port,
-) async {
-  await tester.pumpWidget(GpxLabApp(platformIoPort: port));
+  _InMemoryPlatformIoPort port, {
+  AuthPort? authPort,
+}) async {
+  await tester.pumpWidget(
+    GpxLabApp(platformIoPort: port, authPort: authPort),
+  );
   await tapSpeedDialAction(tester, const Key('import-source-button'));
   await tester.pump();
   await tester.runAsync(
@@ -1791,6 +1862,536 @@ void main() {
             matching: find.text('1.00 mi'),
           ),
           findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('Activity History persistence, Guest Mode, and Health enrichment', () {
+    testWidgets(
+      'signed-in Account persists elevation and per-Pace Split overrides on immediate Back before debounce and restores across UnitSystem change',
+      (tester) async {
+        const account = AuthAccount(
+          id: 'acct-pace-1',
+          email: 'runner@example.com',
+          displayName: 'Runner One',
+        );
+        final authPort = _InMemoryAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(account),
+          signInAccount: account,
+        );
+        addTearDown(authPort.dispose);
+
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+        );
+
+        await _importSource(tester, port, authPort: authPort);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Enter Elevation Override: gain 150 m, offset -20 m.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '150',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '-20',
+        );
+        await tester.pump();
+
+        // Switch to Per Pace Split and enter Split 1 = 4:30, Split 3 = 5:00.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-override-mode-selector')),
+        );
+        await tester.tap(find.text('Per Pace Split'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-1-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-1-sec-field')),
+          '30',
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-3-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-min-field')),
+          '5',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-split-3-sec-field')),
+          '00',
+        );
+        // Immediately tap Back before the 300 ms debounce timer fires.
+        await tester.pump();
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+
+        // Retimed duration: 270s (1km @ 4:30) + 360s (1km @ 6:00) + 150s (0.5km @ 5:00) = 780s = 13:00.
+        final savedSessions = CoreEngine.decodeRecentSessions(
+          port.recentSessionsIndexForAccount(account.id)!,
+        );
+        expect(savedSessions, hasLength(1));
+        final savedSession = savedSessions.single;
+        expect(savedSession.duration, const Duration(minutes: 13));
+        expect(savedSession.edit.elevationGainOverrideMeters, 150.0);
+        expect(savedSession.edit.elevationOffsetMeters, -20.0);
+        expect(savedSession.edit.paceOverride?.mode, PaceOverrideMode.perSplit);
+        expect(
+          savedSession.edit.paceOverride?.splitLengthMeters,
+          PaceOverride.metricSplitLengthMeters,
+        );
+        expect(
+          savedSession.edit.paceOverride?.splitPacesSecondsPerKm,
+          {1: 270.0, 3: 300.0},
+        );
+
+        final sessionCard = find.byKey(
+          Key('recent-session-card-${savedSession.id}'),
+        );
+        expect(sessionCard, findsOneWidget);
+        expect(
+          find.descendant(of: sessionCard, matching: find.text('13:00')),
+          findsOneWidget,
+        );
+
+        // Switch app unit preference from metric to imperial in Settings on Start screen.
+        await tester.tap(find.byKey(const Key('settings-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Imperial'));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        // Reopen the saved session from Activity History.
+        await tester.tap(sessionCard);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+
+        // Verify Overview reflects restored retimed duration & converted elevation gain.
+        expect(find.text('13:00'), findsOneWidget);
+        expect(find.text('492 ft'), findsOneWidget);
+
+        // Verify Edit & Channels inputs show converted ft values and saved 1 km split mismatch banner.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-gain-field')),
+              )
+              .controller
+              ?.text,
+          '492.1',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-offset-field')),
+              )
+              .controller
+              ?.text,
+          '-65.6',
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-unit-mismatch-banner')),
+        );
+        final mismatchBanner = find.byKey(
+          const Key('pace-split-unit-mismatch-banner'),
+        );
+        expect(mismatchBanner, findsOneWidget);
+        expect(
+          find.descendant(
+            of: mismatchBanner,
+            matching: find.textContaining('1 km'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: mismatchBanner,
+            matching: find.textContaining('1 mi'),
+          ),
+          findsWidgets,
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-3-sec-field')),
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          '4',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-sec-field')),
+              )
+              .controller
+              ?.text,
+          '30',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-3-min-field')),
+              )
+              .controller
+              ?.text,
+          '5',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-3-sec-field')),
+              )
+              .controller
+              ?.text,
+          '00',
+        );
+
+        // Tap pace-split-reset-unit-button to switch to 1 mi splits and clear old overrides.
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-split-reset-unit-button')),
+          delta: -200.0,
+        );
+        await tester.tap(find.byKey(const Key('pace-split-reset-unit-button')));
+        await tester.pumpAndSettle();
+
+        expect(mismatchBanner, findsNothing);
+        expect(find.byKey(const Key('pace-split-row-1')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-2')), findsOneWidget);
+        expect(find.byKey(const Key('pace-split-row-3')), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pace-split-row-1')),
+            matching: find.text('1.00 mi'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-min-field')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('pace-split-1-sec-field')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
+      },
+    );
+
+    testWidgets(
+      'Guest Mode applies Elevation Override and Pace Override to FIT export without persisting Activity History',
+      (tester) async {
+        final authPort = _InMemoryAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.guest(),
+        );
+        addTearDown(authPort.dispose);
+
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+        );
+
+        await _importSource(tester, port, authPort: authPort);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '120',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '-10',
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '00',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        await _saveExport(tester, 'Save FIT');
+
+        expect(port.lastSavedBytes, isNotNull);
+        final exported = CoreEngine.parseFit(port.lastSavedBytes!);
+        // 2.5 km @ 4:00 /km = 600s = 10:00.
+        expect(exported.summary.duration, const Duration(minutes: 10));
+        expect(exported.summary.elevationGainMeters, closeTo(120.0, 1.0));
+        expect(
+          exported.activity.trackpoints.first.elevationMeters,
+          closeTo(0.0, 0.5),
+        );
+        expect(
+          exported.activity.trackpoints.last.elevationMeters,
+          closeTo(120.0, 0.5),
+        );
+
+        // Tap Back and confirm Guest Mode persists no Activity History entry.
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('No recent activities yet'), findsOneWidget);
+        expect(port.recentSessionsIndexByAccount, isEmpty);
+        expect(
+          port.cachedSessionFilesByAccount.values.every((m) => m.isEmpty),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'Pull Biometrics from Health preserves Elevation Override and Overall Pace Override in Overview and across reopen',
+      (tester) async {
+        const account = AuthAccount(
+          id: 'acct-health-1',
+          email: 'health@example.com',
+          displayName: 'Health Runner',
+        );
+        final authPort = _InMemoryAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(account),
+          signInAccount: account,
+        );
+        addTearDown(authPort.dispose);
+
+        final t0 = DateTime.utc(2026, 11, 20, 6, 0, 0);
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'two_lap_2500.tcx',
+            bytes: _utf8(_twoLap2500mTcx),
+          ),
+          healthAvailability: HealthPlatformAvailability.available,
+          biometricsPermission: HealthPermissionStatus.granted,
+          biometricsPayload: HealthBiometricsPayload(
+            startTime: t0,
+            endTime: t0.add(const Duration(minutes: 15)),
+            heartRateSamples: [
+              HealthHeartRateSample(timestamp: t0, bpm: 148),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(minutes: 3)),
+                bpm: 152,
+              ),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(minutes: 6)),
+                bpm: 156,
+              ),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(minutes: 9)),
+                bpm: 160,
+              ),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(minutes: 12)),
+                bpm: 164,
+              ),
+              HealthHeartRateSample(
+                timestamp: t0.add(const Duration(minutes: 15)),
+                bpm: 168,
+              ),
+            ],
+          ),
+        );
+
+        await _importSource(tester, port, authPort: authPort);
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        // Set Elevation Override (gain 150 m, offset +20 m) and Overall Pace Override (4:40 /km -> 11:40).
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '150',
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-offset-field')),
+          '20',
+        );
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-min-field')),
+          '4',
+        );
+        await tester.enterText(
+          find.byKey(const Key('pace-overall-sec-field')),
+          '40',
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Overview and tap Pull Biometrics from Health.
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+
+        final pullBtn = find.byKey(
+          const Key('overview-pull-health-biometrics-button'),
+        );
+        await _scrollOverviewTo(tester, pullBtn);
+        await tester.tap(pullBtn);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 250)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Pulled Heart Rate from Health.'),
+          findsOneWidget,
+        );
+
+        // Scroll back to top of Overview and confirm overrides + pulled HR are all active.
+        await _scrollOverviewTo(tester, find.text('Elevation Gain'), delta: -250);
+        expect(find.text('11:40'), findsOneWidget);
+        expect(find.text('4:40 /km'), findsOneWidget);
+        expect(find.text('150 m'), findsOneWidget);
+        expect(find.text('158 bpm'), findsOneWidget);
+
+        // Navigate back to Start and reopen the enriched session from Activity History.
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+
+        final savedSessions = CoreEngine.decodeRecentSessions(
+          port.recentSessionsIndexForAccount(account.id)!,
+        );
+        expect(savedSessions, hasLength(1));
+        final sessionCard = find.byKey(
+          Key('recent-session-card-${savedSessions.single.id}'),
+        );
+        expect(sessionCard, findsOneWidget);
+        expect(
+          find.descendant(of: sessionCard, matching: find.text('11:40')),
+          findsOneWidget,
+        );
+
+        await tester.tap(sessionCard);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+
+        // Verify Overview still shows restored overrides and enriched HR after reopen.
+        expect(find.text('11:40'), findsOneWidget);
+        expect(find.text('4:40 /km'), findsOneWidget);
+        expect(find.text('150 m'), findsOneWidget);
+        expect(find.text('158 bpm'), findsOneWidget);
+
+        // Verify Edit & Channels fields still reflect the persisted overrides.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-offset-field')),
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-gain-field')),
+              )
+              .controller
+              ?.text,
+          '150',
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const Key('edit-elevation-offset-field')),
+              )
+              .controller
+              ?.text,
+          '20',
+        );
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('pace-overall-sec-field')),
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-min-field')))
+              .controller
+              ?.text,
+          '4',
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const Key('pace-overall-sec-field')))
+              .controller
+              ?.text,
+          '40',
         );
       },
     );

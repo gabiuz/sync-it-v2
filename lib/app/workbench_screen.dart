@@ -167,11 +167,56 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
             )
           : '',
     );
-    _elevationGainController = TextEditingController();
-    _elevationOffsetController = TextEditingController();
-    _overallPaceMinController = TextEditingController();
-    _overallPaceSecController = TextEditingController();
-    _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+    _elevationGainOverrideMeters = initialEdit?.elevationGainOverrideMeters;
+    _elevationOffsetMeters = initialEdit?.elevationOffsetMeters;
+    _elevationGainController = TextEditingController(
+      text: _elevationGainOverrideMeters != null
+          ? formatElevationInput(
+              _elevationGainOverrideMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+    _elevationOffsetController = TextEditingController(
+      text: _elevationOffsetMeters != null
+          ? formatElevationInput(
+              _elevationOffsetMeters!,
+              units: widget.unitSystem,
+            )
+          : '',
+    );
+
+    final initialPace = initialEdit?.paceOverride;
+    if (initialPace != null) {
+      _paceOverrideMode = initialPace.mode;
+      _overallPaceSecondsPerKm = initialPace.overallPaceSecondsPerKm;
+      _paceSplitLengthMeters =
+          initialPace.splitLengthMeters.isFinite &&
+                  initialPace.splitLengthMeters > 0
+              ? initialPace.splitLengthMeters
+              : unitSplitLengthMeters(widget.unitSystem);
+      _splitPacesSecondsPerKm.addAll(initialPace.splitPacesSecondsPerKm);
+    } else {
+      _paceSplitLengthMeters = unitSplitLengthMeters(widget.unitSystem);
+    }
+
+    if (_overallPaceSecondsPerKm != null &&
+        _overallPaceSecondsPerKm!.isFinite &&
+        _overallPaceSecondsPerKm! > 0) {
+      final formattedOverall = splitPaceMinutesSeconds(
+        _overallPaceSecondsPerKm!,
+        units: widget.unitSystem,
+      );
+      _overallPaceMinController = TextEditingController(
+        text: '${formattedOverall.minutes}',
+      );
+      _overallPaceSecController = TextEditingController(
+        text: formattedOverall.seconds.toString().padLeft(2, '0'),
+      );
+    } else {
+      _overallPaceMinController = TextEditingController();
+      _overallPaceSecController = TextEditingController();
+    }
 
     if (initialEdit?.clearCalories == true) {
       _hasCustomCalories = true;
@@ -204,7 +249,18 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     if (initialEdit != null && initialEdit.strippedChannels.isNotEmpty) {
       _strippedChannels.addAll(initialEdit.strippedChannels);
     }
-    _syncSplitPaceControllers(_currentSplitCount());
+    _pruneOutOfRangeSplitOverrides();
+    for (final entry in _splitPacesSecondsPerKm.entries) {
+      final pair = _splitPaceControllers[entry.key];
+      if (pair != null && entry.value.isFinite && entry.value > 0) {
+        final formatted = splitPaceMinutesSeconds(
+          entry.value,
+          units: _splitDisplayUnits,
+        );
+        pair.min.text = '${formatted.minutes}';
+        pair.sec.text = formatted.seconds.toString().padLeft(2, '0');
+      }
+    }
 
     _fileNameController = TextEditingController(text: _smartDefaultFileName);
     _lastNotifiedTitle = _titleController.text;
@@ -281,6 +337,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       description: edit.description,
       sportType: edit.sportType,
       distanceOverrideMeters: edit.distanceOverrideMeters,
+      elevationGainOverrideMeters: edit.elevationGainOverrideMeters,
+      elevationOffsetMeters: edit.elevationOffsetMeters,
+      paceOverride: edit.paceOverride,
       caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
       clearCalories: _hasCustomCalories ? edit.clearCalories : false,
       deviceInfoOverride:
@@ -288,16 +347,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
       clearDeviceInfo: _hasCustomDeviceInfo ? edit.clearDeviceInfo : false,
       strippedChannels: edit.strippedChannels,
     );
-    final diagnostics = CoreEngine.analyzeDistance(
-      _activeResult.activity,
-      isImperial: false,
-      distanceOverrideMeters: _distanceOverrideMeters,
+    final effectiveSummary = CoreEngine.computeSummary(
+      CoreEngine.applyEdits(_activeResult.activity, persistedEdit),
     );
     return WorkbenchSessionSnapshot(
       title: edit.title ?? _activeResult.activity.title,
       sportType: _sportType,
-      distanceMeters: diagnostics.effectiveDistanceMeters,
-      duration: _activeResult.summary.duration,
+      distanceMeters: effectiveSummary.gpsDistanceMeters,
+      duration: effectiveSummary.duration,
       edit: persistedEdit,
       blendConfig: _blendConfig,
       stitchConfig: _stitchConfig,
@@ -494,6 +551,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         isError: false,
       );
 
+      _editPersistDebounce?.cancel();
+      _editPersistDebounce = null;
+      _hasPendingSessionEdit = false;
       final snapshot = _buildSessionSnapshot();
       if (widget.onActivityEnriched != null) {
         await widget.onActivityEnriched!(
