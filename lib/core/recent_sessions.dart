@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'summary_calculator.dart';
 
 T? _enumByName<T extends Enum>(List<T> values, Object? raw) {
   if (raw is! String) return null;
@@ -377,12 +378,18 @@ class RecentSessionStore {
       }
     }
 
+    final rawDistanceOverride =
+        _finiteNonNegativeDouble(raw['distanceOverrideMeters']);
+    final distanceOverrideMeters = rawDistanceOverride != null &&
+            rawDistanceOverride <= SummaryCalculator.maxDistanceOverrideMeters
+        ? rawDistanceOverride
+        : null;
+
     return ActivityEdit(
       title: raw['title'] as String?,
       description: raw['description'] as String?,
       sportType: _enumByName(SportType.values, raw['sportType']),
-      distanceOverrideMeters:
-          _finiteNonNegativeDouble(raw['distanceOverrideMeters']),
+      distanceOverrideMeters: distanceOverrideMeters,
       elevationGainOverrideMeters: _finiteNonNegativeDouble(
         raw['elevationGainOverrideMeters'],
       ),
@@ -430,15 +437,20 @@ class RecentSessionStore {
             ? key
             : (key is String ? int.tryParse(key) : null);
         final pace = _finitePositiveDouble(entry.value);
-        if (splitIndex != null && splitIndex >= 1 && pace != null) {
+        if (splitIndex != null &&
+            splitIndex >= 1 &&
+            splitIndex <= PaceOverride.maxPaceSplits &&
+            pace != null) {
           splitPaces[splitIndex] = pace;
         }
       }
     }
 
-    final splitLengthMeters =
-        _finitePositiveDouble(raw['splitLengthMeters']) ??
-        PaceOverride.metricSplitLengthMeters;
+    final rawSplitLength = _finitePositiveDouble(raw['splitLengthMeters']);
+    final splitLengthMeters = (rawSplitLength != null &&
+            rawSplitLength >= PaceOverride.minSplitLengthMeters)
+        ? rawSplitLength
+        : PaceOverride.metricSplitLengthMeters;
 
     final parsed = PaceOverride(
       mode: mode,

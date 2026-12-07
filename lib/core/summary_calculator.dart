@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'models.dart';
+import 'xml_track_codec_helpers.dart';
 
 /// Computes canonical [ActivitySummary] metrics from an [Activity].
 class SummaryCalculator {
@@ -115,6 +116,7 @@ class SummaryCalculator {
 
   static const double metersPerMile = 1609.344;
   static const double metersPerKm = 1000.0;
+  static const double maxDistanceOverrideMeters = 500000.0;
   static const double _milestoneProximityTolerance = 0.02;
   static const double _splitTrailingEpsilonMeters = 1e-3;
 
@@ -191,11 +193,14 @@ class SummaryCalculator {
     Activity activity,
     double? targetDistanceMeters,
   ) {
-    if (targetDistanceMeters == null) return activity;
+    if (targetDistanceMeters == null || !targetDistanceMeters.isFinite) {
+      return activity;
+    }
     final points = activity.trackpoints;
     if (points.isEmpty) return activity;
 
-    final safeTarget = math.max(0.0, targetDistanceMeters);
+    final safeTarget =
+        targetDistanceMeters.clamp(0.0, maxDistanceOverrideMeters).toDouble();
     final baseDistances = _resolveEffectiveCumulativeDistances(points);
 
     final scaledPoints = _scalePointsByBaseDistances(
@@ -643,6 +648,7 @@ class SummaryCalculator {
       });
     }
 
+    const maxElapsedMs = XmlTrackCodecHelpers.maxLapDurationSeconds * 1000;
     final anchorStart = points.first.timestamp;
     var elapsedMs = 0.0;
     var prevTimestamp = anchorStart;
@@ -651,6 +657,9 @@ class SummaryCalculator {
     ];
     for (var i = 1; i < points.length; i++) {
       elapsedMs += retimedSegmentDtMs[i - 1];
+      if (!elapsedMs.isFinite || elapsedMs < 0 || elapsedMs > maxElapsedMs) {
+        return activity;
+      }
       var ts = anchorStart.add(Duration(milliseconds: elapsedMs.round()));
       if (ts.isBefore(prevTimestamp)) {
         ts = prevTimestamp;
@@ -678,15 +687,23 @@ class SummaryCalculator {
     if (!totalDist.isFinite ||
         totalDist <= 0 ||
         !splitLen.isFinite ||
-        splitLen <= 0) {
+        splitLen < PaceOverride.minSplitLengthMeters) {
       return const [];
     }
-    final fullSplits = (totalDist / splitLen).floor();
-    final remainder = totalDist - fullSplits * splitLen;
-    final hasTrailing =
-        remainder > _splitTrailingEpsilonMeters ||
-        (fullSplits == 0 && totalDist > 0);
-    final splitCount = hasTrailing ? fullSplits + 1 : fullSplits;
+    final rawSplits = totalDist / splitLen;
+    if (!rawSplits.isFinite) return const [];
+    final int splitCount;
+    if (rawSplits >= PaceOverride.maxPaceSplits) {
+      splitCount = PaceOverride.maxPaceSplits;
+    } else {
+      final fullSplits = rawSplits.floor();
+      final remainder = totalDist - fullSplits * splitLen;
+      final hasTrailing =
+          remainder > _splitTrailingEpsilonMeters ||
+          (fullSplits == 0 && totalDist > 0);
+      splitCount = (hasTrailing ? fullSplits + 1 : fullSplits)
+          .clamp(0, PaceOverride.maxPaceSplits);
+    }
     if (splitCount <= 0) return const [];
 
     return [

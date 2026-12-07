@@ -834,16 +834,17 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   void _syncSplitPaceControllers(int splitCount) {
+    final cappedCount = splitCount.clamp(0, PaceOverride.maxPaceSplits);
     final keysToRemove = [
       for (final key in _splitPaceControllers.keys)
-        if (key < 1 || key > splitCount) key,
+        if (key < 1 || key > cappedCount) key,
     ];
     for (final key in keysToRemove) {
       final pair = _splitPaceControllers.remove(key);
       pair?.min.dispose();
       pair?.sec.dispose();
     }
-    for (var i = 1; i <= splitCount; i++) {
+    for (var i = 1; i <= cappedCount; i++) {
       _splitPaceControllers.putIfAbsent(
         i,
         () => (
