@@ -939,5 +939,247 @@ void main() {
         expect(editedWithLapStrip.laps.single.duration, const Duration(seconds: 600));
       },
     );
+
+    test(
+      'computePaceSplits preserves fixed distances when perSplit splitLengthMeters differs from requested splitLengthMeters',
+      () {
+        // No-GPS, no-point-distance 2000 m indoor activity with uniform elapsed time [0s, 300s, 600s].
+        // Distances resolve to [0.0, 1000.0, 2000.0] and must stay fixed during retiming.
+        final indoorActivity = Activity(
+          title: 'Indoor Mismatched Split Run',
+          description: '',
+          sportType: SportType.running,
+          trackpoints: [
+            Trackpoint(timestamp: t0),
+            Trackpoint(timestamp: t0.add(const Duration(seconds: 300))),
+            Trackpoint(timestamp: t0.add(const Duration(seconds: 600))),
+          ],
+          laps: [
+            Lap(
+              startTime: t0,
+              endTime: t0.add(const Duration(seconds: 600)),
+              distanceMeters: 2000.0,
+            ),
+          ],
+          availableChannels: const {},
+        );
+
+        final splits = CoreEngine.computePaceSplits(
+          indoorActivity,
+          paceOverride: const PaceOverride(
+            mode: PaceOverrideMode.perSplit,
+            splitPacesSecondsPerKm: {1: 240.0, 2: 360.0},
+            splitLengthMeters: PaceOverride.metricSplitLengthMeters,
+          ),
+          splitLengthMeters: PaceOverride.imperialSplitLengthMeters,
+        );
+
+        expect(splits.length, 2);
+        expect(splits[0].distanceMeters, closeTo(1609.344, 1e-6));
+        expect(splits[0].isPartial, isFalse);
+        expect(splits[0].isOverridden, isFalse);
+        expect(splits[0].sourcePaceSecondsPerKm, closeTo(300.0, 0.01));
+        // 240s + 360s * (609.344 / 1000) = 459.36384s over 1.609344 km = 285.4355 s/km.
+        expect(splits[0].effectivePaceSecondsPerKm, closeTo(285.4355, 0.05));
+
+        expect(splits[1].distanceMeters, closeTo(390.656, 1e-6));
+        expect(splits[1].isPartial, isTrue);
+        expect(splits[1].isOverridden, isFalse);
+        expect(splits[1].sourcePaceSecondsPerKm, closeTo(300.0, 0.01));
+        expect(splits[1].effectivePaceSecondsPerKm, closeTo(360.0, 0.05));
+      },
+    );
+
+    test(
+      'per-Pace Split remaps multi-lap boundaries across edited and unedited splits while preserving lap metrics',
+      () {
+        final multiLapStraddling = Activity(
+          title: 'Multi-Lap Straddling Run',
+          description: '',
+          sportType: SportType.running,
+          trackpoints: [
+            Trackpoint(timestamp: t0, cumulativeDistanceMeters: 0.0),
+            Trackpoint(
+              timestamp: t0.add(const Duration(seconds: 180)),
+              cumulativeDistanceMeters: 600.0,
+            ),
+            Trackpoint(
+              timestamp: t0.add(const Duration(seconds: 460)),
+              cumulativeDistanceMeters: 1400.0,
+            ),
+            Trackpoint(
+              timestamp: t0.add(const Duration(seconds: 700)),
+              cumulativeDistanceMeters: 2000.0,
+            ),
+            Trackpoint(
+              timestamp: t0.add(const Duration(seconds: 880)),
+              cumulativeDistanceMeters: 2500.0,
+            ),
+          ],
+          laps: [
+            Lap(
+              startTime: t0,
+              endTime: t0.add(const Duration(seconds: 320)),
+              distanceMeters: 1000.0,
+              avgHeartRateBpm: 150,
+              maxHeartRateBpm: 160,
+              avgCadenceRpm: 176,
+              maxCadenceRpm: 180,
+              calories: 70,
+            ),
+            Lap(
+              startTime: t0.add(const Duration(seconds: 320)),
+              endTime: t0.add(const Duration(seconds: 880)),
+              distanceMeters: 1500.0,
+              avgHeartRateBpm: 162,
+              maxHeartRateBpm: 170,
+              avgCadenceRpm: 180,
+              maxCadenceRpm: 184,
+              calories: 105,
+            ),
+          ],
+          availableChannels: const {Channel.distance},
+        );
+
+        final edited = CoreEngine.applyEdits(
+          multiLapStraddling,
+          const ActivityEdit(
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.perSplit,
+              splitPacesSecondsPerKm: {1: 240.0, 3: 300.0},
+              splitLengthMeters: 1000.0,
+            ),
+          ),
+        );
+
+        // Retimed trackpoints: 0s, 135s, 380s, 620s, 770s.
+        // Source lap boundary at 320s is halfway between 180s and 460s -> 257.5s (257500 ms).
+        expect(edited.laps.length, 2);
+        expect(edited.laps[0].startTime, t0);
+        expect(
+          edited.laps[0].endTime,
+          t0.add(const Duration(milliseconds: 257500)),
+        );
+        expect(edited.laps[1].startTime, edited.laps[0].endTime);
+        expect(
+          edited.laps[1].endTime,
+          t0.add(const Duration(seconds: 770)),
+        );
+        expect(edited.laps[0].distanceMeters, 1000.0);
+        expect(edited.laps[0].avgHeartRateBpm, 150);
+        expect(edited.laps[0].calories, 70);
+        expect(edited.laps[1].distanceMeters, 1500.0);
+        expect(edited.laps[1].avgHeartRateBpm, 162);
+        expect(edited.laps[1].calories, 105);
+      },
+    );
+
+    test(
+      'falls back to elapsed-time and sample-index lap distance resolution when GPS and point distances are absent',
+      () {
+        // Elapsed-time fallback (totalDurationMs > 0): [0s, 180s, 540s] -> [0, 1000, 3000] m.
+        final noGpsTimed = Activity(
+          title: 'Indoor Timed Only',
+          description: '',
+          sportType: SportType.running,
+          trackpoints: [
+            Trackpoint(timestamp: t0),
+            Trackpoint(timestamp: t0.add(const Duration(seconds: 180))),
+            Trackpoint(timestamp: t0.add(const Duration(seconds: 540))),
+          ],
+          laps: [
+            Lap(
+              startTime: t0,
+              endTime: t0.add(const Duration(seconds: 540)),
+              distanceMeters: 3000.0,
+            ),
+          ],
+          availableChannels: const {},
+        );
+
+        final timedSplits = CoreEngine.computePaceSplits(noGpsTimed);
+        expect(timedSplits.length, 3);
+        expect(timedSplits[0].sourcePaceSecondsPerKm, closeTo(180.0, 0.01));
+        expect(timedSplits[1].sourcePaceSecondsPerKm, closeTo(180.0, 0.01));
+        expect(timedSplits[2].sourcePaceSecondsPerKm, closeTo(180.0, 0.01));
+
+        final timedPaceEdited = CoreEngine.applyEdits(
+          noGpsTimed,
+          const ActivityEdit(
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.perSplit,
+              splitPacesSecondsPerKm: {1: 240.0},
+            ),
+          ),
+        );
+        // Split 1 becomes 240s while Splits 2 and 3 remain 360s -> 600s total.
+        expect(
+          CoreEngine.computeSummary(timedPaceEdited).duration,
+          const Duration(seconds: 600),
+        );
+
+        final timedEleEdited = CoreEngine.applyEdits(
+          noGpsTimed,
+          const ActivityEdit(elevationGainOverrideMeters: 90.0),
+        );
+        expect(
+          timedEleEdited.trackpoints[1].elevationMeters,
+          closeTo(30.0, 1e-6),
+        );
+        expect(
+          timedEleEdited.trackpoints[2].elevationMeters,
+          closeTo(90.0, 1e-6),
+        );
+
+        // Sample-index fallback (totalDurationMs == 0): 3 points at t0 -> [0, 1000, 2000] m.
+        final noGpsZeroDuration = Activity(
+          title: 'Indoor Zero Duration',
+          description: '',
+          sportType: SportType.running,
+          trackpoints: [
+            Trackpoint(timestamp: t0),
+            Trackpoint(timestamp: t0),
+            Trackpoint(timestamp: t0),
+          ],
+          laps: [
+            Lap(startTime: t0, endTime: t0, distanceMeters: 2000.0),
+          ],
+          availableChannels: const {},
+        );
+
+        final zeroDurSplits = CoreEngine.computePaceSplits(noGpsZeroDuration);
+        expect(zeroDurSplits.length, 2);
+        expect(zeroDurSplits[0].distanceMeters, closeTo(1000.0, 1e-6));
+        expect(zeroDurSplits[1].distanceMeters, closeTo(1000.0, 1e-6));
+        expect(zeroDurSplits[0].sourcePaceSecondsPerKm, isNull);
+
+        final zeroDurPaceEdited = CoreEngine.applyEdits(
+          noGpsZeroDuration,
+          const ActivityEdit(
+            paceOverride: PaceOverride(
+              mode: PaceOverrideMode.perSplit,
+              splitPacesSecondsPerKm: {1: 300.0, 2: 360.0},
+            ),
+          ),
+        );
+        expect(
+          CoreEngine.computeSummary(zeroDurPaceEdited).duration,
+          const Duration(seconds: 660),
+        );
+        expect(
+          zeroDurPaceEdited.trackpoints[1].timestamp.difference(t0),
+          const Duration(seconds: 300),
+        );
+
+        final zeroDurEleEdited = CoreEngine.applyEdits(
+          noGpsZeroDuration,
+          const ActivityEdit(elevationGainOverrideMeters: 100.0),
+        );
+        expect(
+          zeroDurEleEdited.trackpoints.map((p) => p.elevationMeters),
+          [0.0, 50.0, 100.0],
+        );
+      },
+    );
   });
 }

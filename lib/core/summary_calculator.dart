@@ -508,10 +508,9 @@ class SummaryCalculator {
         (activeOverride.splitLengthMeters - splitLengthMeters).abs() >
             _splitTrailingEpsilonMeters) {
       final retimed = applyPaceOverride(baseActivity, activeOverride);
-      final retimedDistances = _resolveMonotonicEffectiveDistances(retimed);
       mismatchedEffectiveSplitDurationMs = _apportionSegmentsToSplits(
         retimed.trackpoints,
-        retimedDistances,
+        distances,
         splits,
         splitLengthMeters,
       ).splitSourceDurationMs;
