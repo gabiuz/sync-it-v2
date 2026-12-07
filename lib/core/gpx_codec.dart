@@ -94,10 +94,24 @@ class GpxCodec {
             );
           }
 
-          final lat = double.tryParse(trkpt.getAttribute('lat') ?? '');
-          final lon = double.tryParse(trkpt.getAttribute('lon') ?? '');
-          final eleText = XmlTrackCodecHelpers.childText(trkpt, 'ele');
-          final ele = eleText != null ? double.tryParse(eleText.trim()) : null;
+          final lat = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+            trkpt.getAttribute('lat'),
+            fieldLabel: 'latitude',
+            min: XmlTrackCodecHelpers.minLatitude,
+            max: XmlTrackCodecHelpers.maxLatitude,
+          );
+          final lon = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+            trkpt.getAttribute('lon'),
+            fieldLabel: 'longitude',
+            min: XmlTrackCodecHelpers.minLongitude,
+            max: XmlTrackCodecHelpers.maxLongitude,
+          );
+          final ele = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+            XmlTrackCodecHelpers.childText(trkpt, 'ele'),
+            fieldLabel: 'elevation',
+            min: XmlTrackCodecHelpers.minElevationMeters,
+            max: XmlTrackCodecHelpers.maxElevationMeters,
+          );
 
           final ext = _extractExtensions(trkpt);
           if (ext.droppedZeroHr) zeroHrCount++;
@@ -181,8 +195,13 @@ class GpxCodec {
     if (trkExt == null) return null;
     for (final node in trkExt.descendants.whereType<XmlElement>()) {
       if (node.localName.toLowerCase() == 'totaldistance') {
-        final dist = double.tryParse(node.innerText.trim());
-        if (dist != null && dist.isFinite && dist > 0) {
+        final dist = XmlTrackCodecHelpers.parseOptionalFiniteDouble(
+          node.innerText,
+          fieldLabel: 'track total distance',
+          min: 0.0,
+          max: XmlTrackCodecHelpers.maxDistanceMeters,
+        );
+        if (dist != null && dist > 0) {
           return dist;
         }
       }

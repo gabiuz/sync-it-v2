@@ -322,7 +322,7 @@ class RecentSessionStore {
     }
     if (sources.isEmpty) return null;
 
-    final distanceMeters = (raw['distanceMeters'] as num?)?.toDouble() ?? 0.0;
+    final distanceMeters = _finiteNonNegativeDouble(raw['distanceMeters']) ?? 0.0;
     final durationMs = (raw['durationMs'] as num?)?.toInt() ?? 0;
 
     return RecentSession(
@@ -382,7 +382,7 @@ class RecentSessionStore {
       description: raw['description'] as String?,
       sportType: _enumByName(SportType.values, raw['sportType']),
       distanceOverrideMeters:
-          (raw['distanceOverrideMeters'] as num?)?.toDouble(),
+          _finiteNonNegativeDouble(raw['distanceOverrideMeters']),
       elevationGainOverrideMeters: _finiteNonNegativeDouble(
         raw['elevationGainOverrideMeters'],
       ),
