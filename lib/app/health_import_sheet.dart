@@ -11,6 +11,7 @@ Future<HealthWorkoutSummary?> showHealthImportSheet(
   BuildContext context, {
   required PlatformIoPort platformIoPort,
   required UnitSystem unitSystem,
+  Duration healthPermissionTimeout = const Duration(seconds: 65),
 }) {
   return showModalBottomSheet<HealthWorkoutSummary>(
     context: context,
@@ -21,6 +22,7 @@ Future<HealthWorkoutSummary?> showHealthImportSheet(
       return _HealthImportSheet(
         platformIoPort: platformIoPort,
         unitSystem: unitSystem,
+        healthPermissionTimeout: healthPermissionTimeout,
       );
     },
   );
@@ -39,10 +41,12 @@ class _HealthImportSheet extends StatefulWidget {
   const _HealthImportSheet({
     required this.platformIoPort,
     required this.unitSystem,
+    required this.healthPermissionTimeout,
   });
 
   final PlatformIoPort platformIoPort;
   final UnitSystem unitSystem;
+  final Duration healthPermissionTimeout;
 
   @override
   State<_HealthImportSheet> createState() => _HealthImportSheetState();
@@ -84,7 +88,7 @@ class _HealthImportSheetState extends State<_HealthImportSheet> {
 
       final permission = await widget.platformIoPort
           .requestHealthPermissions()
-          .timeout(const Duration(seconds: 35));
+          .timeout(widget.healthPermissionTimeout);
       if (!mounted) return;
 
       switch (permission) {

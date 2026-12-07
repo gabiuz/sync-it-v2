@@ -125,8 +125,18 @@ class _HardeningFakePort
     return null;
   }
 
+  final StreamController<IncomingSourceBatch> _incomingController =
+      StreamController<IncomingSourceBatch>.broadcast();
+
+  void emitIncomingBatch(IncomingSourceBatch batch) {
+    _incomingController.add(batch);
+  }
+
+  Future<void> dispose() => _incomingController.close();
+
   @override
-  Stream<IncomingSourceBatch> get incomingSourceBatches => const Stream.empty();
+  Stream<IncomingSourceBatch> get incomingSourceBatches =>
+      _incomingController.stream;
 
   @override
   Future<Uint8List?> readRecentSessionSourceFile({
@@ -424,6 +434,176 @@ void main() {
     );
 
     testWidgets(
+      'Guest Mode sign-out mid-open ignores error when Account A file read fails',
+      (tester) async {
+        const accountA = AuthAccount(
+          id: 'acct-a',
+          displayName: 'Alice Runner',
+          email: 'alice@example.com',
+        );
+        final authPort = _ControllableAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(accountA),
+        );
+        addTearDown(authPort.dispose);
+
+        final fakePort = _HardeningFakePort();
+        addTearDown(fakePort.dispose);
+        final seeded = _seedSession(id: 'sess-a', title: 'Private Run');
+        fakePort.setRecentSessionsIndexForAccount(
+          accountA.id,
+          CoreEngine.encodeRecentSessions([seeded]),
+        );
+        fakePort.cachedSessionFilesForAccount(accountA.id)['sess-a'] = {
+          '0_run.gpx': _utf8(_runGpx),
+        };
+
+        final readCompleter = Completer<Uint8List?>();
+        final readStarted = Completer<void>();
+        fakePort.readSourceFileCompleter = readCompleter;
+        fakePort.readSourceFileStarted = readStarted;
+
+        await tester.pumpWidget(
+          GpxLabApp(platformIoPort: fakePort, authPort: authPort),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Private Run'));
+        await tester.pump();
+        await tester.runAsync(() => readStarted.future);
+
+        // Sign out to Guest Mode while Account A's file read is still in flight.
+        authPort.emitState(const AuthState.guest());
+        await tester.pump();
+
+        // Fail the in-flight file read after sign-out.
+        readCompleter.completeError(const FileSystemException('access denied'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(WorkbenchScreen), findsNothing);
+        expect(find.byType(StartScreen), findsOneWidget);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(
+          find.textContaining('Failed to reopen Recent Session'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'Incoming file batch while Workbench has un-flushed edit persists S1 without FlutterError or overwriting S2',
+      (tester) async {
+        final fakePort = _HardeningFakePort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'run.gpx',
+            bytes: _utf8(_runGpx),
+          ),
+        );
+        addTearDown(fakePort.dispose);
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+        await tester.pumpAndSettle();
+
+        // Import S1 into Workbench.
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _pumpIsolate(tester);
+        expect(find.byType(WorkbenchScreen), findsOneWidget);
+
+        // Switch to Edit & Channels and make an un-flushed (<300 ms) title edit.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('edit-title-field')),
+          'Edited S1 Before Incoming',
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Emit incoming batch S2 while S1's edit debounce is still pending.
+        fakePort.emitIncomingBatch(
+          IncomingSourceBatch(
+            files: [
+              PickedSourceFile(
+                fileName: 'huawei_outdoor_run.gpx',
+                bytes: _utf8(_bareHuaweiGpx),
+              ),
+            ],
+          ),
+        );
+        await _pumpIsolate(tester);
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(WorkbenchScreen), findsOneWidget);
+
+        // Wait for queued persistence to flush.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        final sessions = CoreEngine.decodeRecentSessions(
+          fakePort.recentSessionsIndexJson ?? '[]',
+        );
+        expect(sessions, hasLength(2));
+        final s1 = sessions.firstWhere(
+          (s) => s.sources.first.fileName == 'run.gpx',
+        );
+        final s2 = sessions.firstWhere(
+          (s) => s.sources.first.fileName == 'huawei_outdoor_run.gpx',
+        );
+        expect(s1.title, 'Edited S1 Before Incoming');
+        expect(s1.edit.title, 'Edited S1 Before Incoming');
+        expect(s2.title, 'Outdoor run');
+        expect(s2.edit.title, isNull);
+      },
+    );
+
+    testWidgets(
+      'Unmounting GpxLabApp while Workbench has un-flushed edit persists S1 without FlutterError',
+      (tester) async {
+        final fakePort = _HardeningFakePort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'run.gpx',
+            bytes: _utf8(_runGpx),
+          ),
+        );
+        addTearDown(fakePort.dispose);
+
+        await tester.pumpWidget(GpxLabApp(platformIoPort: fakePort));
+        await tester.pumpAndSettle();
+
+        // Import S1 into Workbench.
+        await tapSpeedDialAction(tester, const Key('import-source-button'));
+        await _pumpIsolate(tester);
+        expect(find.byType(WorkbenchScreen), findsOneWidget);
+
+        // Switch to Edit & Channels and make an un-flushed (<300 ms) title edit.
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('edit-title-field')),
+          'Edited Before Unmount',
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Unmount the entire GpxLabApp while debounce is still pending.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        final sessions = CoreEngine.decodeRecentSessions(
+          fakePort.recentSessionsIndexJson ?? '[]',
+        );
+        expect(sessions, hasLength(1));
+        expect(sessions.single.title, 'Edited Before Unmount');
+        expect(sessions.single.edit.title, 'Edited Before Unmount');
+      },
+    );
+
+    testWidgets(
       'Startup timeout recovers from stalled readAppPreferences and consumeInitialIncomingSources',
       (tester) async {
         // 1. Stalled consumeInitialIncomingSources recovers directly to StartScreen.
@@ -492,11 +672,14 @@ void main() {
         )
           ..stallPickSourceFile = true
           ..stallReadHealthWorkoutPayload = true;
+        addTearDown(fakePort.dispose);
 
         await tester.pumpWidget(
           GpxLabApp(
             platformIoPort: fakePort,
             platformTimeout: const Duration(milliseconds: 50),
+            interactiveTimeout: const Duration(milliseconds: 50),
+            healthWorkoutPayloadTimeout: const Duration(milliseconds: 50),
           ),
         );
         await tester.pumpAndSettle();

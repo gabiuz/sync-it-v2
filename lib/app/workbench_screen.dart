@@ -60,6 +60,8 @@ class WorkbenchScreen extends StatefulWidget {
     this.onReplayOnboarding,
     this.isolateTimeout = const Duration(seconds: 30),
     this.exportTimeout = const Duration(seconds: 30),
+    this.healthPermissionTimeout = const Duration(seconds: 65),
+    this.interactiveTimeout = const Duration(minutes: 5),
     this.blendRunner,
     this.stitchRunner,
     this.displayGeometryRunner,
@@ -92,6 +94,10 @@ class WorkbenchScreen extends StatefulWidget {
   final Duration isolateTimeout;
   @visibleForTesting
   final Duration exportTimeout;
+  @visibleForTesting
+  final Duration healthPermissionTimeout;
+  @visibleForTesting
+  final Duration interactiveTimeout;
   @visibleForTesting
   final Future<ParseResult> Function(
     List<BlendSource> sources,
@@ -220,7 +226,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       _paceSplitLengthMeters =
           initialPace.splitPacesSecondsPerKm.isNotEmpty &&
                   initialPace.splitLengthMeters.isFinite &&
-                  initialPace.splitLengthMeters > 0
+                  initialPace.splitLengthMeters >=
+                      PaceOverride.minSplitLengthMeters
               ? initialPace.splitLengthMeters
               : unitSplitLengthMeters(widget.unitSystem);
     } else {
@@ -514,7 +521,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
 
       final permission = await widget.platformIoPort
           .requestHealthBiometricsPermissions()
-          .timeout(widget.isolateTimeout);
+          .timeout(widget.healthPermissionTimeout);
       if (!mounted) return;
       if (permission == HealthPermissionStatus.denied) {
         _setHealthEnrichmentStatus(
@@ -685,6 +692,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
     ParseResult nextResult, {
     bool syncSportType = false,
     List<StitchedPartInfo>? nextStitchParts,
+    bool Function()? shouldApply,
   }) async {
     final effectiveNext = _buildEffectiveActivity(nextResult.activity);
     final generation = ++_geometryBuildGeneration;
@@ -701,7 +709,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       debugPrint('Display geometry build failed: ${e.runtimeType}');
       geometryFailed = true;
     }
-    if (!mounted) return;
+    if (!mounted || (shouldApply != null && !shouldApply())) return;
     setState(() {
       _activeResult = nextResult;
       if (syncSportType) {
@@ -745,7 +753,11 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
         nextConfig,
       ).timeout(widget.isolateTimeout);
       if (!mounted || gen != _multiFileConfigGeneration) return;
-      await _applyRecomputedResult(blended, syncSportType: true);
+      await _applyRecomputedResult(
+        blended,
+        syncSportType: true,
+        shouldApply: () => gen == _multiFileConfigGeneration,
+      );
       if (!mounted || gen != _multiFileConfigGeneration) return;
       _notifySessionEdited();
     } catch (e) {
@@ -770,6 +782,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       await _applyRecomputedResult(
         stitched.asParseResult,
         nextStitchParts: stitched.parts,
+        shouldApply: () => gen == _multiFileConfigGeneration,
       );
       if (!mounted || gen != _multiFileConfigGeneration) return;
       _notifySessionEdited();
@@ -1403,7 +1416,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
             suggestedFileName: fileName,
             bytes: result.bytes,
           )
-          .timeout(widget.exportTimeout);
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       if (saved) {
         _editPersistDebounce?.cancel();
@@ -1443,7 +1456,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
             fileName: fileName,
             bytes: result.bytes,
           )
-          .timeout(widget.exportTimeout);
+          .timeout(widget.interactiveTimeout);
       if (!mounted) return;
       _editPersistDebounce?.cancel();
       _editPersistDebounce = null;

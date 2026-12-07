@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../core/core_engine.dart';
 import '../port/auth_port.dart';
@@ -23,6 +24,9 @@ class GpxLabApp extends StatefulWidget {
     this.onboardingVisuals = const OnboardingVisuals(),
     this.platformTimeout = const Duration(seconds: 15),
     this.isolateTimeout = const Duration(seconds: 30),
+    this.healthWorkoutPayloadTimeout = const Duration(seconds: 95),
+    this.healthPermissionTimeout = const Duration(seconds: 65),
+    this.interactiveTimeout = const Duration(minutes: 5),
   });
 
   final PlatformIoPort? platformIoPort;
@@ -30,6 +34,9 @@ class GpxLabApp extends StatefulWidget {
   final OnboardingVisuals onboardingVisuals;
   final Duration platformTimeout;
   final Duration isolateTimeout;
+  final Duration healthWorkoutPayloadTimeout;
+  final Duration healthPermissionTimeout;
+  final Duration interactiveTimeout;
 
   @override
   State<GpxLabApp> createState() => _GpxLabAppState();
@@ -60,6 +67,9 @@ class _GpxLabAppState extends State<GpxLabApp> {
         onboardingVisuals: widget.onboardingVisuals,
         platformTimeout: widget.platformTimeout,
         isolateTimeout: widget.isolateTimeout,
+        healthWorkoutPayloadTimeout: widget.healthWorkoutPayloadTimeout,
+        healthPermissionTimeout: widget.healthPermissionTimeout,
+        interactiveTimeout: widget.interactiveTimeout,
         unitSystem: _unitSystem,
         themeMode: _themeMode,
         onPreferencesLoaded: _applyPreferences,
@@ -77,6 +87,9 @@ class _GpxLabShell extends StatefulWidget {
     required this.onboardingVisuals,
     required this.platformTimeout,
     required this.isolateTimeout,
+    required this.healthWorkoutPayloadTimeout,
+    required this.healthPermissionTimeout,
+    required this.interactiveTimeout,
     required this.unitSystem,
     required this.themeMode,
     required this.onPreferencesLoaded,
@@ -89,6 +102,9 @@ class _GpxLabShell extends StatefulWidget {
   final OnboardingVisuals onboardingVisuals;
   final Duration platformTimeout;
   final Duration isolateTimeout;
+  final Duration healthWorkoutPayloadTimeout;
+  final Duration healthPermissionTimeout;
+  final Duration interactiveTimeout;
   final UnitSystem unitSystem;
   final ThemeMode themeMode;
   final void Function(UnitSystem unitSystem, ThemeMode themeMode)
@@ -567,21 +583,24 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   void _updateActiveSession(
     WorkbenchSessionSnapshot snapshot, {
     required RecentSessionStatus status,
+    String? sessionId,
     ExportFormat? lastExportFormat,
     bool clearLastExportFormat = false,
   }) {
-    _initialEdit = snapshot.edit;
-    if (snapshot.blendConfig != null) {
-      _blendConfig = snapshot.blendConfig;
-    }
-    if (snapshot.stitchConfig != null) {
-      _stitchConfig = snapshot.stitchConfig;
+    final targetSessionId = sessionId ?? _activeSessionId;
+    if (targetSessionId == _activeSessionId) {
+      _initialEdit = snapshot.edit;
+      if (snapshot.blendConfig != null) {
+        _blendConfig = snapshot.blendConfig;
+      }
+      if (snapshot.stitchConfig != null) {
+        _stitchConfig = snapshot.stitchConfig;
+      }
     }
     if (!_canPersistHistory || _historyLoadFailed) return;
     final targetAccountId = _historyAccountId;
-    final sessionId = _activeSessionId;
-    if (sessionId == null) return;
-    final idx = _recentSessions.indexWhere((s) => s.id == sessionId);
+    if (targetSessionId == null) return;
+    final idx = _recentSessions.indexWhere((s) => s.id == targetSessionId);
     if (idx == -1) return;
 
     final updated = _recentSessions[idx].copyWith(
@@ -602,9 +621,19 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       _recentSessions,
       updated,
     );
-    setState(() {
-      _recentSessions = upsertResult.sessions;
-    });
+    _recentSessions = upsertResult.sessions;
+    if (mounted) {
+      final phase = SchedulerBinding.instance.schedulerPhase;
+      if (phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.transientCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+      } else {
+        setState(() {});
+      }
+    }
     unawaited(
       _persistRecentSessions(
         upsertResult.sessions,
@@ -614,10 +643,14 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     );
   }
 
-  void _handleSessionEdited(WorkbenchSessionSnapshot snapshot) {
+  void _handleSessionEdited(
+    WorkbenchSessionSnapshot snapshot, {
+    String? sessionId,
+  }) {
     _updateActiveSession(
       snapshot,
       status: RecentSessionStatus.edited,
+      sessionId: sessionId,
       clearLastExportFormat: true,
     );
   }
@@ -908,10 +941,10 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         );
       }
     } on ActivityParseException catch (e) {
-      if (!mounted) return;
+      if (isAborted()) return;
       _resetToStartWithError(e.message);
     } catch (e) {
-      if (!mounted) return;
+      if (isAborted()) return;
       _resetToStartWithError('Failed to reopen Recent Session: $e');
     } finally {
       if (mounted && _isLoading) {
@@ -1239,7 +1272,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     try {
       final picked = await widget.platformIoPort
           .pickSourceFile()
-          .timeout(widget.platformTimeout);
+          .timeout(widget.interactiveTimeout);
       if (picked == null) {
         if (mounted) setState(() => _isLoading = false);
         return;
@@ -1301,6 +1334,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       context,
       platformIoPort: widget.platformIoPort,
       unitSystem: _currentUnitSystem,
+      healthPermissionTimeout: widget.healthPermissionTimeout,
     );
     if (!mounted || selected == null) return;
 
@@ -1312,7 +1346,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     try {
       final payload = await widget.platformIoPort
           .readHealthWorkoutPayload(selected)
-          .timeout(widget.platformTimeout);
+          .timeout(widget.healthWorkoutPayloadTimeout);
       if (!mounted) return;
 
       final result = await CoreEngine.assembleHealthWorkoutInIsolate(
@@ -1391,7 +1425,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     try {
       final pickedList = await widget.platformIoPort
           .pickMultipleSourceFiles()
-          .timeout(widget.platformTimeout);
+          .timeout(widget.interactiveTimeout);
       if (pickedList.isEmpty) {
         if (mounted) setState(() => _isLoading = false);
         return null;
@@ -1590,6 +1624,7 @@ class _GpxLabShellState extends State<_GpxLabShell> {
     }
 
     final result = _parseResult;
+    final boundSessionId = _activeSessionId;
     final activeScreen = result == null
         ? StartScreen(
             onImportTap: _importSourceFile,
@@ -1615,7 +1650,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             initialResult: result,
             sourceFileName: _sourceFileName ?? 'activity.gpx',
             initialEdit: _initialEdit,
-            onSessionEdited: _handleSessionEdited,
+            onSessionEdited: (snapshot) =>
+                _handleSessionEdited(snapshot, sessionId: boundSessionId),
             onActivityEnriched: _handleActivityEnriched,
             onSessionExported: _handleSessionExported,
             blendSources: _blendSources,
@@ -1630,6 +1666,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             onUnitSystemChanged: _handleUnitSystemChanged,
             onThemeModeChanged: _handleThemeModeChanged,
             onReplayOnboarding: _startReplayOnboarding,
+            isolateTimeout: widget.isolateTimeout,
+            healthPermissionTimeout: widget.healthPermissionTimeout,
+            interactiveTimeout: widget.interactiveTimeout,
             onClose: () => setState(() {
               _parseResult = null;
               _sourceFileName = null;

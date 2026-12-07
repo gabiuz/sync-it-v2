@@ -119,16 +119,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   void _subscribeToAuth(AuthPort authPort) {
     _authState = authPort.currentState;
-    _authSubscription = authPort.authStateChanges.listen((nextState) {
-      if (!mounted) return;
-      setState(() {
-        _authState = nextState;
-        if (nextState.isSignedIn) {
-          _accountStatusMessage = null;
-          _accountStatusIsError = false;
-        }
-      });
-    });
+    _authSubscription = authPort.authStateChanges.listen(
+      (nextState) {
+        if (!mounted) return;
+        setState(() {
+          _authState = nextState;
+          if (nextState.isSignedIn) {
+            _accountStatusMessage = null;
+            _accountStatusIsError = false;
+          }
+        });
+      },
+      onError: (Object e) =>
+          debugPrint('Onboarding auth stream error: ${e.runtimeType}'),
+    );
   }
 
   void _goBack() {
