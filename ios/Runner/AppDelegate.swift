@@ -1,7 +1,9 @@
 import CoreLocation
 import Flutter
 import HealthKit
+import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
   static let shared = IncomingFilesCoordinator()
@@ -263,6 +265,7 @@ final class IncomingFilesCoordinator: NSObject, FlutterStreamHandler {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     IncomingFilesCoordinator.shared.register(with: engineBridge.applicationRegistrar.messenger())
     HealthKitBridge.shared.register(with: engineBridge.applicationRegistrar.messenger())
+    StickerImageBridge.shared.register(with: engineBridge.applicationRegistrar.messenger())
   }
 }
 
@@ -1146,5 +1149,178 @@ final class HealthKitBridge {
     default:
       return "HKWorkoutActivityTypeOther"
     }
+  }
+}
+
+final class StickerImageBridge {
+  static let shared = StickerImageBridge()
+
+  private let channelName = "com.gabiuz.gpx_lab/sticker_image"
+  private let maxPngBytes = 25 * 1024 * 1024 // 25 MB
+  private let fallbackFileName = "gpx_lab_sticker.png"
+  private var isRegistered = false
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    guard !isRegistered else { return }
+    isRegistered = true
+
+    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "DEALLOCATED", message: nil, details: nil))
+        }
+        return
+      }
+      switch call.method {
+      case "saveImageToGallery":
+        self.handleSaveImageToGallery(arguments: call.arguments, result: result)
+      case "copyImageToClipboard":
+        self.handleCopyImageToClipboard(arguments: call.arguments, result: result)
+      default:
+        DispatchQueue.main.async {
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
+  }
+
+  private func handleSaveImageToGallery(arguments: Any?, result: @escaping FlutterResult) {
+    guard let payload = validatePngArgs(arguments: arguments, result: result) else {
+      return
+    }
+    let pngData = payload.pngData
+    let safeName = payload.fileName
+
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+      switch status {
+      case .authorized, .limited:
+        PHPhotoLibrary.shared().performChanges({
+          let options = PHAssetResourceCreationOptions()
+          options.originalFilename = safeName
+          let request = PHAssetCreationRequest.forAsset()
+          request.addResource(with: .photo, data: pngData, options: options)
+        }) { success, error in
+          DispatchQueue.main.async {
+            if let error {
+              result(
+                FlutterError(
+                  code: "GALLERY_SAVE_ERROR",
+                  message: error.localizedDescription,
+                  details: nil
+                )
+              )
+            } else if success {
+              result("saved")
+            } else {
+              result(
+                FlutterError(
+                  code: "GALLERY_SAVE_ERROR",
+                  message: "Unable to save sticker image to Photos.",
+                  details: nil
+                )
+              )
+            }
+          }
+        }
+      case .denied, .restricted, .notDetermined:
+        DispatchQueue.main.async {
+          result("permission_denied")
+        }
+      @unknown default:
+        DispatchQueue.main.async {
+          result("permission_denied")
+        }
+      }
+    }
+  }
+
+  private func handleCopyImageToClipboard(arguments: Any?, result: @escaping FlutterResult) {
+    guard let payload = validatePngArgs(arguments: arguments, result: result) else {
+      return
+    }
+    let pngData = payload.pngData
+    DispatchQueue.main.async {
+      UIPasteboard.general.setData(pngData, forPasteboardType: UTType.png.identifier)
+      result(true)
+    }
+  }
+
+  private func validatePngArgs(
+    arguments: Any?,
+    result: @escaping FlutterResult
+  ) -> (fileName: String, pngData: Data)? {
+    guard
+      let args = arguments as? [String: Any],
+      let typedData = args["pngBytes"] as? FlutterStandardTypedData
+    else {
+      DispatchQueue.main.async {
+        result(
+          FlutterError(
+            code: "INVALID_ARGS",
+            message: "pngBytes must be a non-empty byte array.",
+            details: nil
+          )
+        )
+      }
+      return nil
+    }
+    let pngData = typedData.data
+    guard !pngData.isEmpty else {
+      DispatchQueue.main.async {
+        result(
+          FlutterError(
+            code: "INVALID_ARGS",
+            message: "pngBytes must be a non-empty byte array.",
+            details: nil
+          )
+        )
+      }
+      return nil
+    }
+    guard pngData.count <= maxPngBytes else {
+      DispatchQueue.main.async {
+        result(
+          FlutterError(
+            code: "IMAGE_TOO_LARGE",
+            message: "Sticker PNG exceeds the 25 MB size limit.",
+            details: nil
+          )
+        )
+      }
+      return nil
+    }
+    let safeName = sanitizeFileName(args["fileName"] as? String)
+    return (fileName: safeName, pngData: pngData)
+  }
+
+  private func sanitizeFileName(_ rawName: String?) -> String {
+    let lastSegment = (rawName ?? "")
+      .components(separatedBy: CharacterSet(charactersIn: "/\\"))
+      .last ?? ""
+    var cleaned = String(
+      lastSegment.unicodeScalars.filter { scalar in
+        scalar.value >= 0x20 && scalar.value != 0x7F
+      }
+    )
+    while cleaned.contains("..") {
+      cleaned = cleaned.replacingOccurrences(of: "..", with: "")
+    }
+    let allowed = CharacterSet(
+      charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._ -"
+    )
+    cleaned = cleaned.unicodeScalars.map { scalar in
+      allowed.contains(scalar) ? String(scalar) : "_"
+    }.joined()
+    cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    if cleaned.isEmpty {
+      return fallbackFileName
+    }
+    if cleaned.lowercased().hasSuffix(".png") {
+      let stem = String(cleaned.dropLast(4))
+        .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+      return stem.isEmpty ? fallbackFileName : "\(stem).png"
+    }
+    return "\(cleaned).png"
   }
 }

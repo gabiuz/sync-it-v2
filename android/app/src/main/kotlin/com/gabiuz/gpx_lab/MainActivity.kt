@@ -40,16 +40,19 @@ class MainActivity : FlutterFragmentActivity() {
     private var initialBatchDeferred: CompletableDeferred<Map<String, Any>?>? = null
     private var eventSink: EventChannel.EventSink? = null
     private val healthConnectBridge by lazy { HealthConnectBridge(this) }
+    private val stickerImageBridge by lazy { StickerImageBridge(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         healthConnectBridge.registerActivityResultLauncher()
+        stickerImageBridge.registerActivityResultLauncher()
         enqueueInitialIntent(intent)
     }
 
     override fun onDestroy() {
         incomingScope.cancel()
         healthConnectBridge.dispose()
+        stickerImageBridge.dispose()
         super.onDestroy()
     }
 
@@ -161,6 +164,7 @@ class MainActivity : FlutterFragmentActivity() {
         )
 
         healthConnectBridge.attach(messenger)
+        stickerImageBridge.attach(messenger)
     }
 
     private fun isBlockedPrivateFileUri(uri: Uri): Boolean {
