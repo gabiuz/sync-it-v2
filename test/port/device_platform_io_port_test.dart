@@ -10,6 +10,7 @@ import 'package:gpx_lab/app/gpx_lab_app.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/device_platform_io_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../app/test_helpers.dart';
 
@@ -1058,10 +1059,224 @@ void main() {
       },
     );
   });
+
+  group('sticker image I/O', () {
+    const stickerChannel = MethodChannel('com.gabiuz.gpx_lab/sticker_image');
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, null);
+    });
+
+    test('sanitizeImageFileName strips traversal, ensures .png suffix, and falls back on empty input', () {
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('../evil'),
+        'evil.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('../../evil/dir\\my sticker'),
+        'my sticker.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('sticker.png'),
+        'sticker.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('sticker.PNG'),
+        'sticker.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('../..'),
+        'gpx_lab_sticker.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName(''),
+        'gpx_lab_sticker.png',
+      );
+      expect(
+        DevicePlatformIoPort.sanitizeImageFileName('   '),
+        'gpx_lab_sticker.png',
+      );
+    });
+
+    test('saveImageToGallery sends sanitized fileName and pngBytes and maps statuses', () async {
+      final pngBytes = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+      final recordedArgs = <Map<Object?, Object?>>[];
+      var response = 'saved';
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (call) async {
+        expect(call.method, 'saveImageToGallery');
+        recordedArgs.add(call.arguments as Map<Object?, Object?>);
+        return response;
+      });
+
+      const port = DevicePlatformIoPort();
+      final saved = await port.saveImageToGallery(
+        fileName: '../morning_run',
+        pngBytes: pngBytes,
+      );
+      expect(saved.status, ImageSaveStatus.saved);
+      expect(saved.isSuccess, isTrue);
+      expect(recordedArgs.single['fileName'], 'morning_run.png');
+      expect(recordedArgs.single['pngBytes'], pngBytes);
+
+      response = 'permission_denied';
+      final denied = await port.saveImageToGallery(
+        fileName: 'morning_run.png',
+        pngBytes: pngBytes,
+      );
+      expect(denied.status, ImageSaveStatus.permissionDenied);
+      expect(denied.isSuccess, isFalse);
+
+      response = 'unexpected_value';
+      final unexpected = await port.saveImageToGallery(
+        fileName: 'morning_run.png',
+        pngBytes: pngBytes,
+      );
+      expect(unexpected.status, ImageSaveStatus.failed);
+      expect(unexpected.isSuccess, isFalse);
+    });
+
+    test('saveImageToGallery maps MissingPluginException, PlatformException, and TimeoutException cleanly', () async {
+      final pngBytes = Uint8List.fromList([1, 2, 3, 4]);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) async {
+        throw MissingPluginException('missing');
+      });
+      const port = DevicePlatformIoPort(
+        imageChannelTimeout: Duration(milliseconds: 25),
+      );
+      final unavailable = await port.saveImageToGallery(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(unavailable.status, ImageSaveStatus.unavailable);
+      expect(unavailable.isSuccess, isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) async {
+        throw PlatformException(code: 'SAVE_ERR', message: 'disk full');
+      });
+      final platformFailed = await port.saveImageToGallery(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(platformFailed.status, ImageSaveStatus.failed);
+      expect(platformFailed.message, 'disk full');
+      expect(platformFailed.isSuccess, isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) {
+        return Completer<Object?>().future;
+      });
+      final timedOut = await port.saveImageToGallery(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(timedOut.status, ImageSaveStatus.failed);
+      expect(timedOut.isSuccess, isFalse);
+    });
+
+    test('copyImageToClipboard sends sanitized fileName and pngBytes and handles errors', () async {
+      final pngBytes = Uint8List.fromList([137, 80, 78, 71]);
+      Map<Object?, Object?>? recordedArgs;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (call) async {
+        expect(call.method, 'copyImageToClipboard');
+        recordedArgs = call.arguments as Map<Object?, Object?>;
+        return true;
+      });
+
+      const port = DevicePlatformIoPort(
+        imageChannelTimeout: Duration(milliseconds: 25),
+      );
+      final ok = await port.copyImageToClipboard(
+        fileName: '../evil',
+        pngBytes: pngBytes,
+      );
+      expect(ok.copied, isTrue);
+      expect(recordedArgs?['fileName'], 'evil.png');
+      expect(recordedArgs?['pngBytes'], pngBytes);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) async {
+        throw MissingPluginException('missing');
+      });
+      final missing = await port.copyImageToClipboard(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(missing.copied, isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) async {
+        throw PlatformException(code: 'CLIP_ERR', message: 'clipboard locked');
+      });
+      final failed = await port.copyImageToClipboard(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(failed.copied, isFalse);
+      expect(failed.message, 'clipboard locked');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(stickerChannel, (_) {
+        return Completer<Object?>().future;
+      });
+      final timedOut = await port.copyImageToClipboard(
+        fileName: 'sticker.png',
+        pngBytes: pngBytes,
+      );
+      expect(timedOut.copied, isFalse);
+    });
+
+    test('shareImageFile writes sanitized .png to temp dir and resolves image/png MIME type', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'gpx_lab_sticker_share_test_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final pngBytes = Uint8List.fromList([137, 80, 78, 71, 1, 2, 3]);
+      ShareParams? captured;
+      final port = DevicePlatformIoPort(
+        temporaryDirectoryProvider: () async => tempDir,
+        shareHandler: (params) async {
+          captured = params;
+        },
+      );
+
+      await port.shareImageFile(
+        fileName: '../../evil/morning_sticker',
+        pngBytes: pngBytes,
+      );
+
+      expect(captured, isNotNull);
+      expect(captured!.subject, 'morning_sticker.png');
+      expect(captured!.files, hasLength(1));
+      final sharedFile = captured!.files!.single;
+      expect(sharedFile.mimeType, 'image/png');
+      expect(
+        sharedFile.path,
+        '${tempDir.path}${Platform.pathSeparator}morning_sticker.png',
+      );
+      expect(File(sharedFile.path).readAsBytesSync(), pngBytes);
+    });
+  });
 }
 
 class _PickerFakePort
-    with InMemoryRecentSessionsPortMixin
+    with InMemoryRecentSessionsPortMixin, NoOpStickerImagePortMixin
     implements PlatformIoPort {
   _PickerFakePort({
     this.nextPickedFile,

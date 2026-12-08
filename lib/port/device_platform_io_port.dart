@@ -16,10 +16,13 @@ import 'platform_io_port.dart';
 class DevicePlatformIoPort implements PlatformIoPort {
   const DevicePlatformIoPort({
     this.supportDirectoryProvider,
+    this.temporaryDirectoryProvider,
     this.healthChannelTimeout = const Duration(seconds: 30),
     this.healthAvailabilityTimeout = const Duration(seconds: 10),
     this.healthPermissionTimeout = const Duration(seconds: 60),
     this.incomingInitialTimeout = const Duration(seconds: 15),
+    this.imageChannelTimeout = const Duration(seconds: 15),
+    @visibleForTesting this.shareHandler,
   });
 
   static const int maxSourceFileBytes = 50 * 1024 * 1024; // 50 MB
@@ -31,10 +34,14 @@ class DevicePlatformIoPort implements PlatformIoPort {
   static int _nextTempFileId = 0;
 
   final Future<Directory> Function()? supportDirectoryProvider;
+  final Future<Directory> Function()? temporaryDirectoryProvider;
   final Duration healthChannelTimeout;
   final Duration healthAvailabilityTimeout;
   final Duration healthPermissionTimeout;
   final Duration incomingInitialTimeout;
+  final Duration imageChannelTimeout;
+  @visibleForTesting
+  final Future<void> Function(ShareParams params)? shareHandler;
 
   static const MethodChannel _incomingMethodChannel = MethodChannel(
     'com.gabiuz.gpx_lab/incoming_files',
@@ -44,6 +51,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
   );
   static const MethodChannel _healthMethodChannel = MethodChannel(
     'com.gabiuz.gpx_lab/health',
+  );
+  static const MethodChannel stickerImageChannel = MethodChannel(
+    'com.gabiuz.gpx_lab/sticker_image',
   );
 
   static const List<String> _supportedSourceExtensions = [
@@ -167,7 +177,10 @@ class DevicePlatformIoPort implements PlatformIoPort {
     return savedUri != null;
   }
 
-  static String sanitizeExportFileName(String fileName) {
+  static String _sanitizeFileNameBase(
+    String fileName, {
+    required String fallback,
+  }) {
     var segment = fileName.split(RegExp(r'[/\\]')).last;
     segment = segment.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
     while (segment.contains('..')) {
@@ -176,9 +189,60 @@ class DevicePlatformIoPort implements PlatformIoPort {
     segment = segment.replaceAll(RegExp(r'[^A-Za-z0-9._ -]'), '_');
     segment = segment.replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
     if (segment.isEmpty) {
-      return 'export.gpx';
+      return fallback;
     }
     return segment;
+  }
+
+  static String sanitizeExportFileName(String fileName) =>
+      _sanitizeFileNameBase(fileName, fallback: 'export.gpx');
+
+  static String sanitizeImageFileName(String fileName) {
+    final sanitized = _sanitizeFileNameBase(
+      fileName,
+      fallback: 'gpx_lab_sticker.png',
+    );
+    if (sanitized.toLowerCase().endsWith('.png')) {
+      final stem = sanitized
+          .substring(0, sanitized.length - 4)
+          .replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+      if (stem.isEmpty) {
+        return 'gpx_lab_sticker.png';
+      }
+      return '$stem.png';
+    }
+    return '$sanitized.png';
+  }
+
+  Future<Directory> _temporaryDirectory() {
+    final provider = temporaryDirectoryProvider;
+    return provider != null ? provider() : getTemporaryDirectory();
+  }
+
+  Future<void> _shareTempFile({
+    required String safeFileName,
+    required Uint8List bytes,
+  }) async {
+    final tempDir = await _temporaryDirectory();
+    if (!await tempDir.exists()) {
+      await tempDir.create(recursive: true);
+    }
+    final tempFile = File(
+      '${tempDir.path}${Platform.pathSeparator}$safeFileName',
+    );
+    await tempFile.writeAsBytes(bytes, flush: true);
+    final params = ShareParams(
+      files: [
+        XFile(tempFile.path, mimeType: _mimeTypeForFileName(safeFileName)),
+      ],
+      subject: safeFileName,
+    );
+    final handler = shareHandler;
+    if (handler != null) {
+      await handler(params);
+      return;
+    }
+    await SharePlus.instance.share(params);
   }
 
   @override
@@ -187,19 +251,88 @@ class DevicePlatformIoPort implements PlatformIoPort {
     required Uint8List bytes,
   }) async {
     final safeFileName = sanitizeExportFileName(fileName);
-    final tempDir = await getTemporaryDirectory();
-    final tempFile = File(
-      '${tempDir.path}${Platform.pathSeparator}$safeFileName',
-    );
-    await tempFile.writeAsBytes(bytes, flush: true);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [
-          XFile(tempFile.path, mimeType: _mimeTypeForFileName(safeFileName)),
-        ],
-        subject: safeFileName,
-      ),
-    );
+    await _shareTempFile(safeFileName: safeFileName, bytes: bytes);
+  }
+
+  @override
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) async {
+    final safeFileName = sanitizeImageFileName(fileName);
+    await _shareTempFile(safeFileName: safeFileName, bytes: pngBytes);
+  }
+
+  @override
+  Future<ImageSaveResult> saveImageToGallery({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) async {
+    final safeFileName = sanitizeImageFileName(fileName);
+    try {
+      final raw = await stickerImageChannel
+          .invokeMethod<String>(
+            'saveImageToGallery',
+            <String, Object?>{
+              'fileName': safeFileName,
+              'pngBytes': pngBytes,
+            },
+          )
+          .timeout(imageChannelTimeout);
+      switch (raw) {
+        case 'saved':
+          return const ImageSaveResult(status: ImageSaveStatus.saved);
+        case 'permission_denied':
+          return const ImageSaveResult(
+            status: ImageSaveStatus.permissionDenied,
+          );
+        default:
+          return const ImageSaveResult(status: ImageSaveStatus.failed);
+      }
+    } on MissingPluginException {
+      return const ImageSaveResult(status: ImageSaveStatus.unavailable);
+    } on PlatformException catch (e) {
+      return ImageSaveResult(
+        status: ImageSaveStatus.failed,
+        message: e.message,
+      );
+    } on TimeoutException {
+      debugPrint('Timed out saving sticker image to gallery.');
+      return const ImageSaveResult(
+        status: ImageSaveStatus.failed,
+        message: 'Saving sticker image timed out.',
+      );
+    }
+  }
+
+  @override
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  }) async {
+    final safeFileName = sanitizeImageFileName(fileName);
+    try {
+      final copied = await stickerImageChannel
+          .invokeMethod<bool>(
+            'copyImageToClipboard',
+            <String, Object?>{
+              'fileName': safeFileName,
+              'pngBytes': pngBytes,
+            },
+          )
+          .timeout(imageChannelTimeout);
+      return ImageClipboardResult(copied: copied == true);
+    } on MissingPluginException {
+      return const ImageClipboardResult(copied: false);
+    } on PlatformException catch (e) {
+      return ImageClipboardResult(copied: false, message: e.message);
+    } on TimeoutException {
+      debugPrint('Timed out copying sticker image to clipboard.');
+      return const ImageClipboardResult(
+        copied: false,
+        message: 'Copying sticker image timed out.',
+      );
+    }
   }
 
   @override
@@ -805,6 +938,9 @@ class DevicePlatformIoPort implements PlatformIoPort {
 
   static String _mimeTypeForFileName(String fileName) {
     final lower = fileName.toLowerCase();
+    if (lower.endsWith('.png')) {
+      return 'image/png';
+    }
     if (lower.endsWith('.fit')) {
       return 'application/octet-stream';
     }
