@@ -16,6 +16,10 @@ _Avoid_: Health file, health session
 The generated GPX, TCX, FIT, or KML file produced from an edited activity for manual upload or sharing to a target platform.
 _Avoid_: Output file, download
 
+**Activity Sticker**:
+A transparent graphic generated from an **Activity**'s summary metrics, **Pace Splits**, or route geometry for saving, copying, or sharing outside GPX Lab.
+_Avoid_: Workout sticker, share card, overlay
+
 **Activity**:
 The format-independent representation of a single workout built from one or more **Source Files** or a **Health Workout** for inspection, editing, and export.
 _Avoid_: Session, recording, unqualified workout
