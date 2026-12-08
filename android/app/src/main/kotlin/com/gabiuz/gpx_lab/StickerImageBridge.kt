@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -168,6 +169,7 @@ class StickerImageBridge(private val activity: FlutterFragmentActivity) {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun writeMediaStoreImage(safeName: String, pngBytes: ByteArray) {
         val resolver = activity.contentResolver
         val values = ContentValues().apply {
