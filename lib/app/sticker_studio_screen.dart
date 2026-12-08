@@ -247,13 +247,15 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
             Positioned(
               left: 0,
               top: 0,
-              child: IgnorePointer(
-                child: RepaintBoundary(
-                  key: _exportBoundaryKey,
-                  child: ActivityStickerView(
-                    template: selectedTemplate,
-                    data: data,
-                    appearance: _appearance,
+              child: ExcludeSemantics(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    key: _exportBoundaryKey,
+                    child: ActivityStickerView(
+                      template: selectedTemplate,
+                      data: data,
+                      appearance: _appearance,
+                    ),
                   ),
                 ),
               ),
@@ -325,27 +327,35 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
                   style: textTheme.labelLarge,
                 ),
                 const SizedBox(width: 12),
-                ChoiceChip(
-                  key: const Key('sticker-ink-dark-button'),
-                  label: const Text('White Ink'),
-                  selected:
-                      _appearance.inkMode == StickerInkMode.darkBackground,
-                  onSelected: (_) => _updateAppearance(
-                    _appearance.copyWith(
-                      inkMode: StickerInkMode.darkBackground,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  key: const Key('sticker-ink-light-button'),
-                  label: const Text('Dark Ink'),
-                  selected:
-                      _appearance.inkMode == StickerInkMode.lightBackground,
-                  onSelected: (_) => _updateAppearance(
-                    _appearance.copyWith(
-                      inkMode: StickerInkMode.lightBackground,
-                    ),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const Key('sticker-ink-dark-button'),
+                        label: const Text('White Ink'),
+                        selected:
+                            _appearance.inkMode == StickerInkMode.darkBackground,
+                        onSelected: (_) => _updateAppearance(
+                          _appearance.copyWith(
+                            inkMode: StickerInkMode.darkBackground,
+                          ),
+                        ),
+                      ),
+                      ChoiceChip(
+                        key: const Key('sticker-ink-light-button'),
+                        label: const Text('Dark Ink'),
+                        selected:
+                            _appearance.inkMode ==
+                            StickerInkMode.lightBackground,
+                        onSelected: (_) => _updateAppearance(
+                          _appearance.copyWith(
+                            inkMode: StickerInkMode.lightBackground,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
