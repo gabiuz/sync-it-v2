@@ -82,5 +82,63 @@ void main() {
       expect(updated == base, isFalse);
       expect(base.copyWith(), base);
     });
+
+    test('defaults sticker preferences when omitted from legacy JSON', () {
+      const legacyJson =
+          '{"version":1,"unitSystem":"imperial","themeMode":"dark","onboardingCompleted":true,"healthConnected":true}';
+      final decoded = CoreEngine.decodeAppPreferences(legacyJson);
+
+      expect(decoded.unitSystem, UnitSystem.imperial);
+      expect(decoded.stickerInkMode, StickerInkMode.darkBackground);
+      expect(decoded.stickerAccent, StickerAccentPreset.skyBlue);
+      expect(decoded.stickerShowWatermark, isTrue);
+    });
+
+    test('round-trips sticker ink mode, accent preset, and watermark flag', () {
+      const prefs = AppPreferences(
+        unitSystem: UnitSystem.metric,
+        stickerInkMode: StickerInkMode.lightBackground,
+        stickerAccent: StickerAccentPreset.orange,
+        stickerShowWatermark: false,
+      );
+      final decoded = CoreEngine.decodeAppPreferences(
+        CoreEngine.encodeAppPreferences(prefs),
+      );
+
+      expect(decoded, equals(prefs));
+      expect(decoded.hashCode, equals(prefs.hashCode));
+    });
+
+    test('falls back per-field when sticker preference JSON values are invalid', () {
+      const corrupt =
+          '{"version":1,"stickerInkMode":"neon","stickerAccent":42,"stickerShowWatermark":"nope"}';
+      final decoded = CoreEngine.decodeAppPreferences(corrupt);
+
+      expect(decoded.stickerInkMode, StickerInkMode.darkBackground);
+      expect(decoded.stickerAccent, StickerAccentPreset.skyBlue);
+      expect(decoded.stickerShowWatermark, isTrue);
+    });
+
+    test('supports copyWith and equality for sticker preferences', () {
+      const base = AppPreferences();
+      final updated = base.copyWith(
+        stickerInkMode: StickerInkMode.lightBackground,
+        stickerAccent: StickerAccentPreset.emerald,
+        stickerShowWatermark: false,
+      );
+
+      expect(updated.stickerInkMode, StickerInkMode.lightBackground);
+      expect(updated.stickerAccent, StickerAccentPreset.emerald);
+      expect(updated.stickerShowWatermark, isFalse);
+      expect(updated == base, isFalse);
+      expect(
+        updated.copyWith(
+          stickerInkMode: StickerInkMode.darkBackground,
+          stickerAccent: StickerAccentPreset.skyBlue,
+          stickerShowWatermark: true,
+        ),
+        base,
+      );
+    });
   });
 }
