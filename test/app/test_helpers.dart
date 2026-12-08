@@ -57,10 +57,111 @@ mixin InMemoryAppPreferencesPortMixin implements PlatformIoPort {
   }
 }
 
+/// Shared recorder backing both [NoOpStickerImagePortMixin] and
+/// [InMemoryRecentSessionsPortMixin] without duplicating recording logic.
+class _StickerImagePortRecorder {
+  final List<({String fileName, Uint8List pngBytes})> savedImages =
+      <({String fileName, Uint8List pngBytes})>[];
+  final List<({String fileName, Uint8List pngBytes})> copiedImages =
+      <({String fileName, Uint8List pngBytes})>[];
+  final List<({String fileName, Uint8List pngBytes})> sharedImages =
+      <({String fileName, Uint8List pngBytes})>[];
+
+  ImageSaveResult nextImageSaveResult = const ImageSaveResult(
+    status: ImageSaveStatus.saved,
+  );
+  ImageClipboardResult nextClipboardResult = const ImageClipboardResult(
+    copied: true,
+  );
+
+  Future<ImageSaveResult> saveImageToGallery({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) async {
+    savedImages.add((fileName: fileName, pngBytes: pngBytes));
+    return nextImageSaveResult;
+  }
+
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  }) async {
+    copiedImages.add((fileName: fileName, pngBytes: pngBytes));
+    return nextClipboardResult;
+  }
+
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) async {
+    sharedImages.add((fileName: fileName, pngBytes: pngBytes));
+  }
+}
+
+/// Default no-op recording implementation of the Activity Sticker PNG methods on
+/// [PlatformIoPort] for widget tests.
+mixin NoOpStickerImagePortMixin implements PlatformIoPort {
+  final _StickerImagePortRecorder _noOpStickerRecorder =
+      _StickerImagePortRecorder();
+
+  List<({String fileName, Uint8List pngBytes})> get savedImages =>
+      _noOpStickerRecorder.savedImages;
+
+  List<({String fileName, Uint8List pngBytes})> get copiedImages =>
+      _noOpStickerRecorder.copiedImages;
+
+  List<({String fileName, Uint8List pngBytes})> get sharedImages =>
+      _noOpStickerRecorder.sharedImages;
+
+  ImageSaveResult get nextImageSaveResult =>
+      _noOpStickerRecorder.nextImageSaveResult;
+  set nextImageSaveResult(ImageSaveResult value) {
+    _noOpStickerRecorder.nextImageSaveResult = value;
+  }
+
+  ImageClipboardResult get nextClipboardResult =>
+      _noOpStickerRecorder.nextClipboardResult;
+  set nextClipboardResult(ImageClipboardResult value) {
+    _noOpStickerRecorder.nextClipboardResult = value;
+  }
+
+  @override
+  Future<ImageSaveResult> saveImageToGallery({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) =>
+      _noOpStickerRecorder.saveImageToGallery(
+        fileName: fileName,
+        pngBytes: pngBytes,
+      );
+
+  @override
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  }) =>
+      _noOpStickerRecorder.copyImageToClipboard(
+        pngBytes: pngBytes,
+        fileName: fileName,
+      );
+
+  @override
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) =>
+      _noOpStickerRecorder.shareImageFile(
+        fileName: fileName,
+        pngBytes: pngBytes,
+      );
+}
+
 /// Default in-memory implementation of the Recent Sessions persistence methods
 /// on [PlatformIoPort] for widget tests.
 mixin InMemoryRecentSessionsPortMixin on Object
-    implements PlatformIoPort, NoOpHealthPortMixin {
+    implements PlatformIoPort, NoOpHealthPortMixin, NoOpStickerImagePortMixin {
+  final _StickerImagePortRecorder _recentSessionsStickerRecorder =
+      _StickerImagePortRecorder();
   String? appPreferencesJson = CoreEngine.encodeAppPreferences(
     const AppPreferences(onboardingCompleted: true),
   );
@@ -186,6 +287,64 @@ mixin InMemoryRecentSessionsPortMixin on Object
     Duration edgeTolerance = const Duration(seconds: 30),
   }) async =>
       HealthBiometricsPayload(startTime: startTime, endTime: endTime);
+
+  @override
+  List<({String fileName, Uint8List pngBytes})> get savedImages =>
+      _recentSessionsStickerRecorder.savedImages;
+
+  @override
+  List<({String fileName, Uint8List pngBytes})> get copiedImages =>
+      _recentSessionsStickerRecorder.copiedImages;
+
+  @override
+  List<({String fileName, Uint8List pngBytes})> get sharedImages =>
+      _recentSessionsStickerRecorder.sharedImages;
+
+  @override
+  ImageSaveResult get nextImageSaveResult =>
+      _recentSessionsStickerRecorder.nextImageSaveResult;
+  @override
+  set nextImageSaveResult(ImageSaveResult value) {
+    _recentSessionsStickerRecorder.nextImageSaveResult = value;
+  }
+
+  @override
+  ImageClipboardResult get nextClipboardResult =>
+      _recentSessionsStickerRecorder.nextClipboardResult;
+  @override
+  set nextClipboardResult(ImageClipboardResult value) {
+    _recentSessionsStickerRecorder.nextClipboardResult = value;
+  }
+
+  @override
+  Future<ImageSaveResult> saveImageToGallery({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) =>
+      _recentSessionsStickerRecorder.saveImageToGallery(
+        fileName: fileName,
+        pngBytes: pngBytes,
+      );
+
+  @override
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  }) =>
+      _recentSessionsStickerRecorder.copyImageToClipboard(
+        pngBytes: pngBytes,
+        fileName: fileName,
+      );
+
+  @override
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) =>
+      _recentSessionsStickerRecorder.shareImageFile(
+        fileName: fileName,
+        pngBytes: pngBytes,
+      );
 }
 
 /// Opens the bottom-right Speed-Dial FAB on the home screen and taps [actionKey].

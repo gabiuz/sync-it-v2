@@ -1,6 +1,7 @@
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'activity_sticker.dart';
 import 'app_preferences.dart';
 import 'channel_blender.dart';
 import 'display_geometry.dart';
@@ -14,6 +15,7 @@ import 'sequential_stitcher.dart';
 import 'summary_calculator.dart';
 import 'tcx_codec.dart';
 
+export 'activity_sticker.dart';
 export 'app_preferences.dart';
 export 'health_workout.dart';
 export 'models.dart';
@@ -199,6 +201,25 @@ class CoreEngine {
       distanceOverrideMeters: distanceOverrideMeters,
       paceOverride: paceOverride,
       splitLengthMeters: splitLengthMeters,
+    );
+  }
+
+  /// Builds an immutable [ActivityStickerData] view model and template
+  /// eligibility map for all Activity Sticker templates without mutating
+  /// [activity] or its [Trackpoint]s.
+  static ActivityStickerData buildActivityStickerData({
+    required Activity activity,
+    required ActivitySummary summary,
+    required ActivityDisplayGeometry geometry,
+    required UnitSystem unitSystem,
+    int? manualAvgHeartRateBpm,
+  }) {
+    return ActivityStickerBuilder.build(
+      activity: activity,
+      summary: summary,
+      geometry: geometry,
+      unitSystem: unitSystem,
+      manualAvgHeartRateBpm: manualAvgHeartRateBpm,
     );
   }
 

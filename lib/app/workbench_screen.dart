@@ -6,6 +6,7 @@ import '../core/core_engine.dart';
 import '../port/auth_port.dart';
 import '../port/platform_io_port.dart';
 import 'activity_formatters.dart';
+import 'activity_sticker_style.dart';
 import 'channel_charts_section.dart';
 import 'elevation_override_card.dart';
 import 'lap_table_card.dart';
@@ -13,6 +14,7 @@ import 'pace_override_card.dart';
 import 'quick_guide_sheet.dart';
 import 'route_map_card.dart';
 import 'settings_sheet.dart';
+import 'sticker_studio_screen.dart';
 
 /// Snapshot of the active Workbench edits and metrics reported back to the
 /// app shell for in-place [RecentSession] persistence.
@@ -57,6 +59,8 @@ class WorkbenchScreen extends StatefulWidget {
     this.themeMode = ThemeMode.system,
     this.onUnitSystemChanged,
     this.onThemeModeChanged,
+    this.initialStickerAppearance = const ActivityStickerAppearance(),
+    this.onStickerAppearanceChanged,
     this.onReplayOnboarding,
     this.isolateTimeout = const Duration(seconds: 30),
     this.exportTimeout = const Duration(seconds: 30),
@@ -89,6 +93,8 @@ class WorkbenchScreen extends StatefulWidget {
   final ThemeMode themeMode;
   final ValueChanged<UnitSystem>? onUnitSystemChanged;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
+  final ActivityStickerAppearance initialStickerAppearance;
+  final ValueChanged<ActivityStickerAppearance>? onStickerAppearanceChanged;
   final VoidCallback? onReplayOnboarding;
   @visibleForTesting
   final Duration isolateTimeout;
@@ -168,6 +174,8 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
   int _geometryBuildGeneration = 0;
   int _multiFileConfigGeneration = 0;
   bool? _isMapTilesAvailable;
+  late ActivityStickerAppearance _stickerAppearance;
+  int? _manualAvgHeartRateBpm;
   Timer? _editPersistDebounce;
   bool _hasPendingSessionEdit = false;
 
@@ -179,6 +187,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _activeResult = widget.initialResult;
+    _stickerAppearance = widget.initialStickerAppearance;
     _blendConfig = widget.initialBlendConfig;
     _stitchParts = widget.initialStitchParts;
     _stitchConfig = widget.initialStitchConfig;
@@ -304,6 +313,9 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
   @override
   void didUpdateWidget(covariant WorkbenchScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialStickerAppearance != widget.initialStickerAppearance) {
+      _stickerAppearance = widget.initialStickerAppearance;
+    }
     if (oldWidget.unitSystem != widget.unitSystem) {
       if (_distanceOverrideMeters != null) {
         _distanceOverrideController.text = formatDistanceInput(
@@ -1547,6 +1559,35 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
     }
   }
 
+  Future<void> _openStickerStudio() async {
+    final effectiveActivity = _buildEffectiveActivity();
+    final effectiveSummary = CoreEngine.computeSummary(effectiveActivity);
+    final geometry =
+        _displayGeometry ?? CoreEngine.buildDisplayGeometry(effectiveActivity);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => StickerStudioScreen(
+          activity: effectiveActivity,
+          summary: effectiveSummary,
+          geometry: geometry,
+          unitSystem: widget.unitSystem,
+          platformIoPort: widget.platformIoPort,
+          initialAppearance: _stickerAppearance,
+          onAppearanceChanged: (next) {
+            if (!mounted) return;
+            setState(() => _stickerAppearance = next);
+            widget.onStickerAppearanceChanged?.call(next);
+          },
+          initialManualAvgHeartRateBpm: _manualAvgHeartRateBpm,
+          onManualAvgHeartRateChanged: (bpm) {
+            if (!mounted) return;
+            setState(() => _manualAvgHeartRateBpm = bpm);
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final diagnostics = _activeResult.diagnostics;
@@ -1762,6 +1803,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
                   onCopyTitle: _copyTitle,
                   onCopyDescription: _copyDescription,
                   onOpenStravaUpload: _openStravaUploadPage,
+                  onOpenStickerStudio: _openStickerStudio,
                 ),
               ],
             ),
@@ -3314,6 +3356,7 @@ class _ExportTab extends StatelessWidget {
     required this.onCopyTitle,
     required this.onCopyDescription,
     required this.onOpenStravaUpload,
+    required this.onOpenStickerStudio,
   });
 
   final ExportFormat exportFormat;
@@ -3332,6 +3375,7 @@ class _ExportTab extends StatelessWidget {
   final VoidCallback onCopyTitle;
   final VoidCallback onCopyDescription;
   final VoidCallback onOpenStravaUpload;
+  final VoidCallback onOpenStickerStudio;
 
   bool _isProminentDistanceOverrideWarning(ExportWarning w) =>
       hasDistanceOverride &&
@@ -3521,6 +3565,36 @@ class _ExportTab extends StatelessWidget {
             ),
           ),
         ],
+        const SizedBox(height: 20),
+        Card(
+          key: const Key('activity-stickers-export-card'),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Activity Stickers',
+                  style: textTheme.titleSmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Create transparent Activity Stickers with your route, Pace Splits, and stats.',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('open-sticker-studio-button'),
+                  onPressed: onOpenStickerStudio,
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: const Text('Create Activity Stickers'),
+                ),
+              ],
+            ),
+          ),
+        ),
         for (final warning in exportWarnings.where(
           (w) => !w.isBlocking && !_isProminentDistanceOverrideWarning(w),
         )) ...[

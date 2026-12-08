@@ -27,6 +27,28 @@ class IncomingSourceBatch {
   bool get isEmpty => files.isEmpty && errors.isEmpty;
 }
 
+/// Outcome of attempting to save a rendered Activity Sticker PNG to the
+/// device's photo gallery.
+enum ImageSaveStatus { saved, permissionDenied, unavailable, failed }
+
+/// Result of [PlatformIoPort.saveImageToGallery].
+class ImageSaveResult {
+  const ImageSaveResult({required this.status, this.message});
+
+  final ImageSaveStatus status;
+  final String? message;
+
+  bool get isSuccess => status == ImageSaveStatus.saved;
+}
+
+/// Result of [PlatformIoPort.copyImageToClipboard].
+class ImageClipboardResult {
+  const ImageClipboardResult({required this.copied, this.message});
+
+  final bool copied;
+  final String? message;
+}
+
 /// Single outer Platform-I/O port for the Flutter App Shell.
 abstract interface class PlatformIoPort {
   Future<PickedSourceFile?> pickSourceFile();
@@ -131,5 +153,23 @@ abstract interface class PlatformIoPort {
     required DateTime startTime,
     required DateTime endTime,
     Duration edgeTolerance = const Duration(seconds: 30),
+  });
+
+  /// Saves an Activity Sticker PNG image to the device's photo gallery.
+  Future<ImageSaveResult> saveImageToGallery({
+    required String fileName,
+    required Uint8List pngBytes,
+  });
+
+  /// Copies an Activity Sticker PNG image to the system clipboard.
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  });
+
+  /// Opens the platform share sheet with an Activity Sticker PNG file.
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
   });
 }
