@@ -145,6 +145,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
   double? _distanceOverrideMeters;
   double? _elevationGainOverrideMeters;
   double? _elevationOffsetMeters;
+  bool _tagBarometricCreator = true;
   String? _elevationGainErrorText;
   String? _elevationOffsetErrorText;
   PaceOverrideMode _paceOverrideMode = PaceOverrideMode.overall;
@@ -201,6 +202,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
     );
     _elevationGainOverrideMeters = initialEdit?.elevationGainOverrideMeters;
     _elevationOffsetMeters = initialEdit?.elevationOffsetMeters;
+    _tagBarometricCreator = initialEdit?.tagBarometricCreator ?? true;
     _elevationGainController = TextEditingController(
       text: _elevationGainOverrideMeters != null
           ? formatElevationInput(
@@ -383,6 +385,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       distanceOverrideMeters: edit.distanceOverrideMeters,
       elevationGainOverrideMeters: edit.elevationGainOverrideMeters,
       elevationOffsetMeters: edit.elevationOffsetMeters,
+      tagBarometricCreator: edit.tagBarometricCreator,
       paceOverride: edit.paceOverride,
       caloriesOverride: _hasCustomCalories ? edit.caloriesOverride : null,
       clearCalories: _hasCustomCalories ? edit.clearCalories : false,
@@ -1026,6 +1029,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       distanceOverrideMeters: _distanceOverrideMeters,
       elevationGainOverrideMeters: _elevationGainOverrideMeters,
       elevationOffsetMeters: _elevationOffsetMeters,
+      tagBarometricCreator: _tagBarometricCreator,
       paceOverride: _paceOverrideFor(activity),
       caloriesOverride: parsedCalories,
       clearCalories: clearCalories,
@@ -1240,6 +1244,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
       _elevationOffsetController.clear();
     });
     _recomputeEffectiveGeometry(_buildEffectiveActivity());
+    _notifySessionEdited();
+  }
+
+  void _onTagBarometricCreatorChanged(bool value) {
+    if (_tagBarometricCreator == value) return;
+    setState(() {
+      _tagBarometricCreator = value;
+    });
     _notifySessionEdited();
   }
 
@@ -1640,6 +1652,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen>
                   hasElevationGainOverride:
                       _elevationGainOverrideMeters != null,
                   hasElevationOffsetOverride: _elevationOffsetMeters != null,
+                  hasActiveElevationOverride:
+                      _currentEdit.hasActiveElevationOverride,
+                  tagBarometricCreator: _tagBarometricCreator,
+                  onTagBarometricCreatorChanged: _onTagBarometricCreatorChanged,
                   elevationGainErrorText: _elevationGainErrorText,
                   elevationOffsetErrorText: _elevationOffsetErrorText,
                   onElevationGainChanged: _onElevationGainChanged,
@@ -2759,6 +2775,9 @@ class _EditTab extends StatelessWidget {
     required this.elevationOffsetController,
     required this.hasElevationGainOverride,
     required this.hasElevationOffsetOverride,
+    required this.hasActiveElevationOverride,
+    required this.tagBarometricCreator,
+    required this.onTagBarometricCreatorChanged,
     this.elevationGainErrorText,
     this.elevationOffsetErrorText,
     required this.onElevationGainChanged,
@@ -2825,6 +2844,9 @@ class _EditTab extends StatelessWidget {
   final TextEditingController elevationOffsetController;
   final bool hasElevationGainOverride;
   final bool hasElevationOffsetOverride;
+  final bool hasActiveElevationOverride;
+  final bool tagBarometricCreator;
+  final ValueChanged<bool> onTagBarometricCreatorChanged;
   final String? elevationGainErrorText;
   final String? elevationOffsetErrorText;
   final ValueChanged<String> onElevationGainChanged;
@@ -2998,6 +3020,12 @@ class _EditTab extends StatelessWidget {
               strippedChannels.contains(StrippableChannel.elevation),
           hasGainOverride: hasElevationGainOverride,
           hasOffsetOverride: hasElevationOffsetOverride,
+          hasActiveOverride: hasActiveElevationOverride,
+          tagBarometricCreator: tagBarometricCreator,
+          isDeviceInfoCleared:
+              isDeviceInfoCleared ||
+              strippedChannels.contains(StrippableChannel.deviceInfo),
+          onTagBarometricCreatorChanged: onTagBarometricCreatorChanged,
           gainErrorText: elevationGainErrorText,
           offsetErrorText: elevationOffsetErrorText,
           onGainChanged: onElevationGainChanged,

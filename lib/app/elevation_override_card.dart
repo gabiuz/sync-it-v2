@@ -17,6 +17,10 @@ class ElevationOverrideCard extends StatelessWidget {
     required this.onClearOffset,
     this.hasGainOverride = false,
     this.hasOffsetOverride = false,
+    this.hasActiveOverride = false,
+    this.tagBarometricCreator = true,
+    this.isDeviceInfoCleared = false,
+    this.onTagBarometricCreatorChanged,
     this.gainErrorText,
     this.offsetErrorText,
   });
@@ -31,6 +35,10 @@ class ElevationOverrideCard extends StatelessWidget {
   final VoidCallback onClearOffset;
   final bool hasGainOverride;
   final bool hasOffsetOverride;
+  final bool hasActiveOverride;
+  final bool tagBarometricCreator;
+  final bool isDeviceInfoCleared;
+  final ValueChanged<bool>? onTagBarometricCreatorChanged;
   final String? gainErrorText;
   final String? offsetErrorText;
 
@@ -98,6 +106,26 @@ class ElevationOverrideCard extends StatelessWidget {
                         : null,
               ),
             ),
+            if (hasActiveOverride) ...[
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const Key('elevation-barometric-creator-switch'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('Tag creator with barometer'),
+                subtitle: Text(
+                  isDeviceInfoCleared
+                      ? 'Disabled while Device / Creator Info is cleared.'
+                      : isElevationStripped
+                          ? 'Inactive while Elevation Channel is stripped.'
+                          : 'Appends "with barometer" on GPX and TCX export so Strava honors Elevation Override.',
+                ),
+                value: tagBarometricCreator,
+                onChanged: (isElevationStripped || isDeviceInfoCleared)
+                    ? null
+                    : onTagBarometricCreatorChanged,
+              ),
+            ],
             if (isElevationStripped)
               Padding(
                 key: const Key('elevation-override-stripped-note'),

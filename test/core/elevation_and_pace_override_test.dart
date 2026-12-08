@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/activity_formatters.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/core/summary_calculator.dart';
+import 'package:xml/xml.dart';
 
 void main() {
   final t0 = DateTime.utc(2026, 12, 7, 6, 0, 0);
@@ -1605,6 +1608,226 @@ void main() {
           parseDistanceOverrideMeters('400', units: UnitSystem.imperial),
           isNull,
         );
+      },
+    );
+  });
+
+  group('Barometric creator tagging on GPX and TCX export', () {
+    String? gpxCreatorOf(ExportResult result) {
+      final doc = XmlDocument.parse(utf8.decode(result.bytes));
+      return doc.rootElement.getAttribute('creator');
+    }
+
+    String? tcxCreatorNameOf(ExportResult result) {
+      final doc = XmlDocument.parse(utf8.decode(result.bytes));
+      final creators = doc.findAllElements('Creator');
+      if (creators.isEmpty) return null;
+      final names = creators.first.findElements('Name');
+      return names.isEmpty ? null : names.first.innerText;
+    }
+
+    test(
+      'GPX export appends "with barometer" to creator when Elevation Override is active',
+      () {
+        final withDevice = buildLoopActivity().copyWith(
+          deviceInfo: 'Apple Watch',
+        );
+        final withoutDevice = buildLoopActivity();
+
+        final withDeviceExport = CoreEngine.exportGpx(
+          withDevice,
+          const ActivityEdit(elevationGainOverrideMeters: 0.0),
+        );
+        expect(gpxCreatorOf(withDeviceExport), 'Apple Watch with barometer');
+
+        final withoutDeviceExport = CoreEngine.exportGpx(
+          withoutDevice,
+          const ActivityEdit(elevationOffsetMeters: -83.0),
+        );
+        expect(gpxCreatorOf(withoutDeviceExport), 'GPX Lab with barometer');
+      },
+    );
+
+    test(
+      'TCX export appends "with barometer" to Creator Name when Elevation Override is active',
+      () {
+        final withDevice = buildLoopActivity().copyWith(
+          deviceInfo: 'Apple Watch',
+        );
+        final withoutDevice = buildLoopActivity();
+
+        final withDeviceExport = CoreEngine.exportTcx(
+          withDevice,
+          const ActivityEdit(elevationGainOverrideMeters: 0.0),
+        );
+        expect(tcxCreatorNameOf(withDeviceExport), 'Apple Watch with barometer');
+
+        final withoutDeviceExport = CoreEngine.exportTcx(
+          withoutDevice,
+          const ActivityEdit(elevationOffsetMeters: -83.0),
+        );
+        expect(tcxCreatorNameOf(withoutDeviceExport), 'GPX Lab with barometer');
+      },
+    );
+
+    test(
+      'GPX and TCX export do not duplicate "with barometer" when creator already contains it',
+      () {
+        final lowerBaro = buildLoopActivity().copyWith(
+          deviceInfo: 'Garmin Edge 530 with barometer',
+        );
+        final mixedBaro = buildLoopActivity().copyWith(
+          deviceInfo: 'Custom Watch With Barometer',
+        );
+        const edit = ActivityEdit(elevationGainOverrideMeters: 0.0);
+
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(lowerBaro, edit)),
+          'Garmin Edge 530 with barometer',
+        );
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(mixedBaro, edit)),
+          'Custom Watch With Barometer',
+        );
+        expect(
+          tcxCreatorNameOf(CoreEngine.exportTcx(lowerBaro, edit)),
+          'Garmin Edge 530 with barometer',
+        );
+        expect(
+          tcxCreatorNameOf(CoreEngine.exportTcx(mixedBaro, edit)),
+          'Custom Watch With Barometer',
+        );
+      },
+    );
+
+    test(
+      'GPX and TCX export omit barometric tag when Elevation Override is inactive, disabled, elevation is stripped, or device info is cleared/stripped',
+      () {
+        final withDevice = buildLoopActivity().copyWith(
+          deviceInfo: 'Apple Watch',
+        );
+        final withoutDevice = buildLoopActivity();
+
+        // Inactive Elevation Override (none or zero offset alone)
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(withDevice, const ActivityEdit())),
+          'Apple Watch',
+        );
+        expect(
+          tcxCreatorNameOf(
+            CoreEngine.exportTcx(withoutDevice, const ActivityEdit()),
+          ),
+          isNull,
+        );
+        expect(
+          gpxCreatorOf(
+            CoreEngine.exportGpx(
+              withDevice,
+              const ActivityEdit(elevationOffsetMeters: 0.0),
+            ),
+          ),
+          'Apple Watch',
+        );
+
+        // Toggle explicitly disabled
+        const disabledEdit = ActivityEdit(
+          elevationGainOverrideMeters: 0.0,
+          tagBarometricCreator: false,
+        );
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(withDevice, disabledEdit)),
+          'Apple Watch',
+        );
+        expect(
+          tcxCreatorNameOf(CoreEngine.exportTcx(withoutDevice, disabledEdit)),
+          isNull,
+        );
+
+        // Elevation stripped takes precedence over Elevation Override
+        const strippedEleEdit = ActivityEdit(
+          elevationGainOverrideMeters: 0.0,
+          strippedChannels: {StrippableChannel.elevation},
+        );
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(withDevice, strippedEleEdit)),
+          'Apple Watch',
+        );
+        expect(
+          tcxCreatorNameOf(CoreEngine.exportTcx(withoutDevice, strippedEleEdit)),
+          isNull,
+        );
+
+        // Device / Creator Info cleared
+        const clearedDeviceEdit = ActivityEdit(
+          elevationGainOverrideMeters: 0.0,
+          clearDeviceInfo: true,
+        );
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(withDevice, clearedDeviceEdit)),
+          'GPX Lab',
+        );
+        expect(
+          tcxCreatorNameOf(CoreEngine.exportTcx(withDevice, clearedDeviceEdit)),
+          isNull,
+        );
+
+        // Device / Creator Info stripped
+        const strippedDeviceEdit = ActivityEdit(
+          elevationGainOverrideMeters: 0.0,
+          strippedChannels: {StrippableChannel.deviceInfo},
+        );
+        expect(
+          gpxCreatorOf(CoreEngine.exportGpx(withDevice, strippedDeviceEdit)),
+          'GPX Lab',
+        );
+        expect(
+          tcxCreatorNameOf(
+            CoreEngine.exportTcx(withDevice, strippedDeviceEdit),
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'RecentSessionStore persists tagBarometricCreator=false and defaults missing legacy key to true',
+      () {
+        final sessionDisabled = RecentSession(
+          id: 'baro-disabled',
+          mode: RecentSessionMode.single,
+          sources: const [
+            RecentSessionSourceRef(
+              fileName: 'track.gpx',
+              storedFileName: '0_track.gpx',
+            ),
+          ],
+          title: 'Track Session',
+          sportType: SportType.running,
+          activityStartTime: t0,
+          distanceMeters: 1000.0,
+          duration: const Duration(minutes: 4),
+          createdAt: t0,
+          updatedAt: t0,
+          status: RecentSessionStatus.edited,
+          edit: const ActivityEdit(
+            elevationGainOverrideMeters: 0.0,
+            tagBarometricCreator: false,
+          ),
+        );
+
+        final encoded = CoreEngine.encodeRecentSessions([sessionDisabled]);
+        final decoded = CoreEngine.decodeRecentSessions(encoded).single;
+        expect(decoded.edit.tagBarometricCreator, isFalse);
+
+        // Legacy JSON missing tagBarometricCreator defaults to true
+        final rawMap = jsonDecode(encoded) as Map<String, Object?>;
+        final sessions = rawMap['sessions']! as List<Object?>;
+        final sessionMap = sessions.first! as Map<String, Object?>;
+        final editMap = sessionMap['edit']! as Map<String, Object?>;
+        editMap.remove('tagBarometricCreator');
+        final legacyDecoded =
+            CoreEngine.decodeRecentSessions(jsonEncode(rawMap)).single;
+        expect(legacyDecoded.edit.tagBarometricCreator, isTrue);
       },
     );
   });

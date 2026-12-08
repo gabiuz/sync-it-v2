@@ -258,6 +258,33 @@ class XmlTrackCodecHelpers {
     );
   }
 
+  static final RegExp _barometerCreatorPattern = RegExp(
+    r'\bwith\s+barometer\b',
+    caseSensitive: false,
+  );
+
+  /// Resolves the exported XML creator string for GPX and TCX files.
+  ///
+  /// When [ActivityEdit.shouldTagBarometricCreator] is true, appends
+  /// `"with barometer"` (using `'GPX Lab'` if [deviceInfo] is empty) unless
+  /// the creator string already includes `"with barometer"`.
+  static String? resolveExportCreator({
+    required String? deviceInfo,
+    required ActivityEdit edit,
+    String? fallbackCreator,
+  }) {
+    final trimmed = deviceInfo?.trim();
+    final hasDeviceInfo = trimmed != null && trimmed.isNotEmpty;
+    if (!edit.shouldTagBarometricCreator) {
+      return hasDeviceInfo ? trimmed : fallbackCreator;
+    }
+    final base = hasDeviceInfo ? trimmed : 'GPX Lab';
+    if (_barometerCreatorPattern.hasMatch(base)) {
+      return base;
+    }
+    return '$base with barometer';
+  }
+
   static Set<Channel> detectAvailableChannels(List<Trackpoint> points) {
     final channels = <Channel>{};
     for (final pt in points) {
