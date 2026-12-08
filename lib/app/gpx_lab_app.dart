@@ -9,6 +9,7 @@ import '../port/auth_port.dart';
 import '../port/device_platform_io_port.dart';
 import '../port/firebase_auth_port.dart';
 import '../port/platform_io_port.dart';
+import 'activity_sticker_style.dart';
 import 'gpx_lab_theme.dart';
 import 'health_import_sheet.dart';
 import 'onboarding_screen.dart';
@@ -142,6 +143,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   bool _healthConnected = false;
   late UnitSystem _currentUnitSystem = widget.unitSystem;
   late ThemeMode _currentThemeMode = widget.themeMode;
+  ActivityStickerAppearance _stickerAppearance =
+      const ActivityStickerAppearance();
   late AuthState _authState;
   bool _isLoading = false;
   String? _errorMessage;
@@ -258,6 +261,11 @@ class _GpxLabShellState extends State<_GpxLabShell> {
       _healthConnected = prefs.healthConnected;
       _currentUnitSystem = prefs.unitSystem;
       _currentThemeMode = prefs.themeMode.toFlutterThemeMode();
+      _stickerAppearance = ActivityStickerAppearance(
+        inkMode: prefs.stickerInkMode,
+        accent: prefs.stickerAccent,
+        showWatermark: prefs.stickerShowWatermark,
+      );
       widget.onPreferencesLoaded(_currentUnitSystem, _currentThemeMode);
 
       try {
@@ -322,6 +330,9 @@ class _GpxLabShellState extends State<_GpxLabShell> {
         themeMode: _currentThemeMode.toAppThemeMode(),
         onboardingCompleted: onboardingCompleted ?? _onboardingCompleted,
         healthConnected: healthConnected ?? _healthConnected,
+        stickerInkMode: _stickerAppearance.inkMode,
+        stickerAccent: _stickerAppearance.accent,
+        stickerShowWatermark: _stickerAppearance.showWatermark,
       ),
     );
     _prefsWriteQueue = _prefsWriteQueue.catchError((Object _) {}).then((
@@ -348,6 +359,12 @@ class _GpxLabShellState extends State<_GpxLabShell> {
   void _handleThemeModeChanged(ThemeMode next) {
     _currentThemeMode = next;
     widget.onThemeModeChanged(next);
+    unawaited(_persistPreferences());
+  }
+
+  void _handleStickerAppearanceChanged(ActivityStickerAppearance next) {
+    if (_stickerAppearance == next) return;
+    setState(() => _stickerAppearance = next);
     unawaited(_persistPreferences());
   }
 
@@ -1665,6 +1682,8 @@ class _GpxLabShellState extends State<_GpxLabShell> {
             themeMode: _currentThemeMode,
             onUnitSystemChanged: _handleUnitSystemChanged,
             onThemeModeChanged: _handleThemeModeChanged,
+            initialStickerAppearance: _stickerAppearance,
+            onStickerAppearanceChanged: _handleStickerAppearanceChanged,
             onReplayOnboarding: _startReplayOnboarding,
             isolateTimeout: widget.isolateTimeout,
             healthPermissionTimeout: widget.healthPermissionTimeout,
