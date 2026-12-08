@@ -183,6 +183,8 @@
 		<true/>
 		<key>NSHealthShareUsageDescription</key>
 		<string>GPX Lab reads your on-device workouts, GPS routes, heart rate, cadence, distance, and calories from Apple Health locally with zero cloud sync.</string>
+		<key>NSPhotoLibraryAddUsageDescription</key>
+		<string>GPX Lab saves exported Activity Sticker PNGs to your photo library locally.</string>
 		<key>UIApplicationSceneManifest</key>
 		<dict>
 			<key>UIApplicationSupportsMultipleScenes</key>

@@ -12,7 +12,10 @@ import 'package:gpx_lab/port/platform_io_port.dart';
 import 'test_helpers.dart';
 
 class _RecentSessionsFakePort
-    with NoOpHealthPortMixin, InMemoryAppPreferencesPortMixin
+    with
+        NoOpHealthPortMixin,
+        InMemoryAppPreferencesPortMixin,
+        NoOpStickerImagePortMixin
     implements PlatformIoPort {
   _RecentSessionsFakePort({
     this.nextPickedFile,
