@@ -357,6 +357,7 @@ class RecentSessionStore {
         edit.elevationGainOverrideMeters,
       ),
       'elevationOffsetMeters': _finiteDouble(edit.elevationOffsetMeters),
+      'tagBarometricCreator': edit.tagBarometricCreator,
       if (paceOverride != null && paceOverride.isActive)
         'paceOverride': _paceOverrideToJson(paceOverride),
       'caloriesOverride': edit.caloriesOverride,
@@ -394,6 +395,9 @@ class RecentSessionStore {
         raw['elevationGainOverrideMeters'],
       ),
       elevationOffsetMeters: _finiteDouble(raw['elevationOffsetMeters']),
+      tagBarometricCreator: raw['tagBarometricCreator'] is bool
+          ? raw['tagBarometricCreator'] as bool
+          : true,
       paceOverride: _paceOverrideFromJson(raw['paceOverride']),
       caloriesOverride: (raw['caloriesOverride'] as num?)?.toInt(),
       clearCalories: raw['clearCalories'] == true,

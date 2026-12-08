@@ -415,6 +415,7 @@ class ActivityEdit {
     this.distanceOverrideMeters,
     this.elevationGainOverrideMeters,
     this.elevationOffsetMeters,
+    this.tagBarometricCreator = true,
     this.paceOverride,
     this.caloriesOverride,
     this.clearCalories = false,
@@ -429,6 +430,7 @@ class ActivityEdit {
   final double? distanceOverrideMeters;
   final double? elevationGainOverrideMeters;
   final double? elevationOffsetMeters;
+  final bool tagBarometricCreator;
   final PaceOverride? paceOverride;
   final int? caloriesOverride;
   final bool clearCalories;
@@ -444,6 +446,13 @@ class ActivityEdit {
           elevationOffsetMeters!.isFinite &&
           elevationOffsetMeters! != 0.0);
 
+  bool get shouldTagBarometricCreator =>
+      tagBarometricCreator &&
+      hasActiveElevationOverride &&
+      !strippedChannels.contains(StrippableChannel.elevation) &&
+      !clearDeviceInfo &&
+      !strippedChannels.contains(StrippableChannel.deviceInfo);
+
   bool get hasActivePaceOverride => paceOverride?.isActive ?? false;
 
   ActivityEdit copyWith({
@@ -456,6 +465,7 @@ class ActivityEdit {
     bool clearElevationGainOverride = false,
     double? elevationOffsetMeters,
     bool clearElevationOffset = false,
+    bool? tagBarometricCreator,
     PaceOverride? paceOverride,
     bool clearPaceOverride = false,
     int? caloriesOverride,
@@ -477,6 +487,7 @@ class ActivityEdit {
       elevationOffsetMeters: clearElevationOffset
           ? null
           : (elevationOffsetMeters ?? this.elevationOffsetMeters),
+      tagBarometricCreator: tagBarometricCreator ?? this.tagBarometricCreator,
       paceOverride:
           clearPaceOverride ? null : (paceOverride ?? this.paceOverride),
       caloriesOverride: caloriesOverride ?? this.caloriesOverride,

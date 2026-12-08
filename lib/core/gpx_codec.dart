@@ -255,10 +255,11 @@ class GpxCodec {
       );
     }
 
-    final creator =
-        (updated.deviceInfo != null && updated.deviceInfo!.trim().isNotEmpty)
-            ? updated.deviceInfo!.trim()
-            : 'GPX Lab';
+    final creator = XmlTrackCodecHelpers.resolveExportCreator(
+      deviceInfo: updated.deviceInfo,
+      edit: edit,
+      fallbackCreator: 'GPX Lab',
+    )!;
 
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
