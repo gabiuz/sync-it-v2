@@ -415,7 +415,11 @@ class ActivityStickerView extends StatelessWidget {
                   maxWidth: 205,
                   maxHeight: 225,
                   strokeWidth: 4.0,
-                  strokeColor: palette.accentColor.withValues(alpha: 0.88),
+                  strokeColor: palette.accentColor.withValues(
+                    alpha: appearance.accent == StickerAccentPreset.monochrome
+                        ? 0.32
+                        : 0.50,
+                  ),
                   shadowColor: palette.routeShadowColor,
                 ),
               Column(
@@ -670,13 +674,18 @@ class ActivityStickerView extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 6),
-          Text(
-            footerText,
-            style: palette.textStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-              color: palette.mutedInk,
-              letterSpacing: 0.7,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: Text(
+              footerText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: palette.textStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w500,
+                color: palette.mutedInk,
+                letterSpacing: 0.7,
+              ),
             ),
           ),
         ],

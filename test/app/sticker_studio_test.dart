@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpx_lab/app/activity_sticker_style.dart';
 import 'package:gpx_lab/app/gpx_lab_app.dart';
+import 'package:gpx_lab/app/sticker_studio_screen.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/auth_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
@@ -22,6 +23,10 @@ class _StickerStudioFakePort
   final Map<String, Uint8List> savedExportFiles = <String, Uint8List>{};
   Completer<ImageSaveResult>? nextSaveCompleter;
   Completer<void>? saveStarted;
+  Object? nextSaveError;
+  Object? nextCopyError;
+  Object? nextShareError;
+  Completer<void>? nextShareCompleter;
 
   @override
   Future<PickedSourceFile?> pickSourceFile() async => nextPickedFile;
@@ -69,12 +74,48 @@ class _StickerStudioFakePort
     if (started != null && !started.isCompleted) {
       started.complete();
     }
+    final error = nextSaveError;
+    if (error != null) {
+      nextSaveError = null;
+      throw error;
+    }
     final completer = nextSaveCompleter;
     if (completer != null) {
       nextSaveCompleter = null;
       return completer.future;
     }
     return nextImageSaveResult;
+  }
+
+  @override
+  Future<ImageClipboardResult> copyImageToClipboard({
+    required Uint8List pngBytes,
+    required String fileName,
+  }) async {
+    final error = nextCopyError;
+    if (error != null) {
+      nextCopyError = null;
+      throw error;
+    }
+    return super.copyImageToClipboard(pngBytes: pngBytes, fileName: fileName);
+  }
+
+  @override
+  Future<void> shareImageFile({
+    required String fileName,
+    required Uint8List pngBytes,
+  }) async {
+    final error = nextShareError;
+    if (error != null) {
+      nextShareError = null;
+      throw error;
+    }
+    final completer = nextShareCompleter;
+    if (completer != null) {
+      nextShareCompleter = null;
+      return completer.future;
+    }
+    return super.shareImageFile(fileName: fileName, pngBytes: pngBytes);
   }
 }
 
@@ -786,6 +827,86 @@ void main() {
             .onPressed,
         isNotNull,
       );
+    },
+  );
+
+  testWidgets(
+    'recovers and shows SnackBar when an image action throws, times out, or clipboard copy returns false',
+    (tester) async {
+      final port = _StickerStudioFakePort();
+      final parsed = CoreEngine.parseGpx(_utf8(_gpsNoHrGpx));
+
+      Future<void> pumpStudio({
+        Duration actionTimeout = const Duration(seconds: 15),
+      }) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StickerStudioScreen(
+              activity: parsed.activity,
+              summary: parsed.summary,
+              geometry: CoreEngine.buildDisplayGeometry(parsed.activity),
+              unitSystem: UnitSystem.metric,
+              platformIoPort: port,
+              actionTimeout: actionTimeout,
+              rasterizer: (_) async =>
+                  Uint8List.fromList(const [0x89, 0x50, 0x4E, 0x47]),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      void expectAllThreeButtonsEnabled() {
+        for (final key in const [
+          Key('sticker-save-button'),
+          Key('sticker-copy-button'),
+          Key('sticker-share-button'),
+        ]) {
+          expect(
+            tester.widget<ButtonStyleButton>(find.byKey(key)).onPressed,
+            isNotNull,
+          );
+        }
+      }
+
+      // 1. Image action throws an exception -> SnackBar error + all 3 buttons enabled.
+      await pumpStudio();
+      port.nextShareError = StateError('Share failed');
+      await tester.tap(find.byKey(const Key('sticker-share-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        find.text('Could not share Activity Sticker. Try again.'),
+        findsOneWidget,
+      );
+      expectAllThreeButtonsEnabled();
+
+      // 2. Image action times out against short actionTimeout -> SnackBar error + all 3 buttons enabled.
+      await pumpStudio(actionTimeout: const Duration(milliseconds: 30));
+      port.nextSaveCompleter = Completer<ImageSaveResult>();
+      await tester.tap(find.byKey(const Key('sticker-save-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        find.text('Could not save Activity Sticker. Try again.'),
+        findsOneWidget,
+      );
+      expectAllThreeButtonsEnabled();
+
+      // 3. copyImageToClipboard returns ImageClipboardResult(copied: false) -> SnackBar error + all 3 buttons enabled.
+      port.nextClipboardResult = const ImageClipboardResult(copied: false);
+      await tester.tap(find.byKey(const Key('sticker-copy-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        find.text('Could not copy Activity Sticker to clipboard.'),
+        findsOneWidget,
+      );
+      expectAllThreeButtonsEnabled();
     },
   );
 }

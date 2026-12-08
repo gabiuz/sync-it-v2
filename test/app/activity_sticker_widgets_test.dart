@@ -466,6 +466,94 @@ void main() {
         expect(find.text('16'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'minimalCornerBar caps footer width and ellipsizes very long titles without overflow',
+      (tester) async {
+        final shortTitleData = _buildStickerData(title: 'Run');
+        final longTitleData = _buildStickerData(
+          title:
+              'Ultra Long Ridge Crest Marathon Training Loop With Extra Mileage Around The Entire Bay Area',
+        );
+
+        await tester.pumpWidget(
+          WidgetsApp(
+            color: const Color(0xFF000000),
+            builder: (context, _) => Center(
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: ActivityStickerView(
+                  template: ActivityStickerTemplate.minimalCornerBar,
+                  data: shortTitleData,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final shortStickerSize = tester.getSize(
+          find.byType(ActivityStickerView),
+        );
+
+        await tester.pumpWidget(
+          WidgetsApp(
+            color: const Color(0xFF000000),
+            builder: (context, _) => Center(
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: ActivityStickerView(
+                  template: ActivityStickerTemplate.minimalCornerBar,
+                  data: longTitleData,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final longStickerSize = tester.getSize(
+          find.byType(ActivityStickerView),
+        );
+        expect(longStickerSize.width, shortStickerSize.width);
+
+        final footerFinder = find.textContaining('ULTRA LONG RIDGE CREST');
+        expect(tester.getSize(footerFinder).width, lessThanOrEqualTo(280.0));
+        final footerWidget = tester.widget<Text>(footerFinder);
+        expect(footerWidget.maxLines, 1);
+        expect(footerWidget.overflow, TextOverflow.ellipsis);
+      },
+    );
+
+    testWidgets(
+      'sixStatOverRoute renders cleanly under monochrome and colored accents',
+      (tester) async {
+        final data = _buildStickerData();
+
+        for (final preset in const [
+          StickerAccentPreset.monochrome,
+          StickerAccentPreset.skyBlue,
+        ]) {
+          await tester.pumpWidget(
+            WidgetsApp(
+              color: const Color(0xFF000000),
+              builder: (context, _) => Center(
+                child: ActivityStickerView(
+                  template: ActivityStickerTemplate.sixStatOverRoute,
+                  data: data,
+                  appearance: ActivityStickerAppearance(
+                    inkMode: StickerInkMode.darkBackground,
+                    accent: preset,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
   });
 
   group('ActivityStickerRasterizer', () {

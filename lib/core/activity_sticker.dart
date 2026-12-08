@@ -18,7 +18,8 @@ enum ActivityStickerTemplate {
   cleanSixStatStack,
 }
 
-/// Aspect-ratio-preserved GPS route point normalized to `0.0..1.0` canvas space.
+/// GPS route point normalized independently on each axis to `0.0..1.0` canvas
+/// space (with aspect ratio tracked separately on [ActivityStickerData]).
 class StickerNormalizedPoint {
   const StickerNormalizedPoint(this.x, this.y);
 
@@ -279,7 +280,6 @@ class ActivityStickerBuilder {
       return (points: const <StickerNormalizedPoint>[], aspectRatio: 1.0);
     }
 
-    final scale = math.max(spanX, spanY);
     final double aspectRatio;
     if (spanX <= _geoSpanEpsilon) {
       aspectRatio = ActivityStickerData.minRouteAspectRatio;
@@ -298,14 +298,12 @@ class ActivityStickerBuilder {
       for (final pt in valid)
         StickerNormalizedPoint(
           spanX > _geoSpanEpsilon
-              ? (0.5 + (((pt.longitude - minLon) * cosLat) - spanX / 2.0) / scale)
+              ? (((pt.longitude - minLon) * cosLat) / spanX)
                   .clamp(0.0, 1.0)
                   .toDouble()
               : 0.5,
           spanY > _geoSpanEpsilon
-              ? (0.5 + ((maxLat - pt.latitude) - spanY / 2.0) / scale)
-                  .clamp(0.0, 1.0)
-                  .toDouble()
+              ? ((maxLat - pt.latitude) / spanY).clamp(0.0, 1.0).toDouble()
               : 0.5,
         ),
     ]);

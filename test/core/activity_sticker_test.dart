@@ -451,6 +451,60 @@ void main() {
     );
 
     test(
+      'normalizes non-square GPS routes independently to 0.0..1.0 on both axes while preserving routeAspectRatio',
+      () {
+        final base = _buildActivity(
+          totalDistanceMeters: 2000.0,
+          totalDuration: const Duration(minutes: 10),
+        );
+
+        // Tall non-square route near equator: spanX ~= 0.01, spanY == 0.02 -> aspectRatio ~= 0.5.
+        final tallRouteData = _buildStickerFromActivity(
+          base,
+          customGeometry: const ActivityDisplayGeometry(
+            routePoints: [
+              GeoPoint(latitude: 0.000, longitude: 0.000),
+              GeoPoint(latitude: 0.010, longitude: 0.005),
+              GeoPoint(latitude: 0.020, longitude: 0.010),
+            ],
+            heartRateSeries: [],
+            elevationSeries: [],
+            paceSeries: [],
+            sourceTrackpointCount: 3,
+          ),
+        );
+        expect(tallRouteData.routeAspectRatio, closeTo(0.5, 0.01));
+        expect(tallRouteData.normalizedRoute, const [
+          StickerNormalizedPoint(0.0, 1.0),
+          StickerNormalizedPoint(0.5, 0.5),
+          StickerNormalizedPoint(1.0, 0.0),
+        ]);
+
+        // Wide non-square route near equator: spanX ~= 0.02, spanY == 0.01 -> aspectRatio ~= 2.0.
+        final wideRouteData = _buildStickerFromActivity(
+          base,
+          customGeometry: const ActivityDisplayGeometry(
+            routePoints: [
+              GeoPoint(latitude: 0.000, longitude: 0.000),
+              GeoPoint(latitude: 0.005, longitude: 0.010),
+              GeoPoint(latitude: 0.010, longitude: 0.020),
+            ],
+            heartRateSeries: [],
+            elevationSeries: [],
+            paceSeries: [],
+            sourceTrackpointCount: 3,
+          ),
+        );
+        expect(wideRouteData.routeAspectRatio, closeTo(2.0, 0.01));
+        expect(wideRouteData.normalizedRoute, const [
+          StickerNormalizedPoint(0.0, 1.0),
+          StickerNormalizedPoint(0.5, 0.5),
+          StickerNormalizedPoint(1.0, 0.0),
+        ]);
+      },
+    );
+
+    test(
       'disables Pace Split Bars with Requires distance when activity has zero distance',
       () {
         final zeroDist = _buildActivity(

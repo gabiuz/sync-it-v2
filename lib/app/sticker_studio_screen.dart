@@ -45,6 +45,7 @@ class StickerStudioScreen extends StatefulWidget {
 class _StickerStudioScreenState extends State<StickerStudioScreen> {
   final GlobalKey _exportBoundaryKey = GlobalKey();
   late ActivityStickerAppearance _appearance;
+  late ActivityStickerData _stickerData;
   late ActivityStickerTemplate _selectedTemplate;
   late TextEditingController _manualHrController;
   int? _manualHrBpm;
@@ -59,7 +60,8 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
     _manualHrController = TextEditingController(
       text: _manualHrBpm != null ? _manualHrBpm.toString() : '',
     );
-    _selectedTemplate = _buildStickerData().defaultSelectedTemplate;
+    _stickerData = _buildStickerData();
+    _selectedTemplate = _stickerData.defaultSelectedTemplate;
   }
 
   @override
@@ -68,9 +70,16 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
     if (oldWidget.initialAppearance != widget.initialAppearance) {
       _appearance = widget.initialAppearance;
     }
-    final data = _buildStickerData();
-    if (!(data.templateStatuses[_selectedTemplate]?.isEligible ?? false)) {
-      _selectedTemplate = data.defaultSelectedTemplate;
+    final inputsChanged = oldWidget.activity != widget.activity ||
+        oldWidget.summary != widget.summary ||
+        oldWidget.geometry != widget.geometry ||
+        oldWidget.unitSystem != widget.unitSystem;
+    if (inputsChanged) {
+      _stickerData = _buildStickerData();
+      if (!(_stickerData.templateStatuses[_selectedTemplate]?.isEligible ??
+          false)) {
+        _selectedTemplate = _stickerData.defaultSelectedTemplate;
+      }
     }
   }
 
@@ -106,19 +115,27 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
   void _onManualHrChanged(String raw) {
     final trimmed = raw.trim();
     final parsed = ActivityStickerData.parseManualHeartRateBpm(trimmed);
+    final hrChanged = _manualHrBpm != parsed;
     setState(() {
       _manualHrBpm = parsed;
       _manualHrErrorText =
           (trimmed.isNotEmpty && parsed == null) ? 'Enter 30 to 250 bpm' : null;
+      if (hrChanged) {
+        _stickerData = _buildStickerData();
+      }
     });
     widget.onManualAvgHeartRateChanged?.call(parsed);
   }
 
   void _clearManualHr() {
     _manualHrController.clear();
+    final hrChanged = _manualHrBpm != null;
     setState(() {
       _manualHrBpm = null;
       _manualHrErrorText = null;
+      if (hrChanged) {
+        _stickerData = _buildStickerData();
+      }
     });
     widget.onManualAvgHeartRateChanged?.call(null);
   }
@@ -140,7 +157,7 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
     required String errorMessage,
   }) async {
     if (_isActionInFlight) return;
-    final data = _buildStickerData();
+    final data = _stickerData;
     final selected = _resolveSelectedTemplate(data);
     if (!(data.templateStatuses[selected]?.isEligible ?? false)) return;
 
@@ -229,7 +246,7 @@ class _StickerStudioScreenState extends State<StickerStudioScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final data = _buildStickerData();
+    final data = _stickerData;
     final selectedTemplate = _resolveSelectedTemplate(data);
     final isSelectedEligible =
         data.templateStatuses[selectedTemplate]?.isEligible ?? false;
