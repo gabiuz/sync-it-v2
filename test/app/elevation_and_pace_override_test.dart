@@ -12,6 +12,7 @@ import 'package:gpx_lab/app/workbench_screen.dart';
 import 'package:gpx_lab/core/core_engine.dart';
 import 'package:gpx_lab/port/auth_port.dart';
 import 'package:gpx_lab/port/platform_io_port.dart';
+import 'package:xml/xml.dart';
 
 import 'test_helpers.dart';
 
@@ -645,6 +646,119 @@ void main() {
         expect(
           find.byKey(const Key('elevation-override-stripped-note')),
           findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'barometric creator switch is hidden when inactive, toggles when active, and disables when device info is cleared or elevation is stripped',
+      (tester) async {
+        final gainController = TextEditingController();
+        final offsetController = TextEditingController();
+        addTearDown(() {
+          gainController.dispose();
+          offsetController.dispose();
+        });
+
+        bool? latestBarometricValue;
+
+        // Hidden when no active Elevation Override
+        await tester.pumpWidget(
+          _wrapCard(
+            ElevationOverrideCard(
+              gainController: gainController,
+              offsetController: offsetController,
+              unitSystem: UnitSystem.metric,
+              isElevationStripped: false,
+              hasActiveOverride: false,
+              tagBarometricCreator: true,
+              onTagBarometricCreatorChanged: (v) => latestBarometricValue = v,
+              onGainChanged: (_) {},
+              onClearGain: () {},
+              onOffsetChanged: (_) {},
+              onClearOffset: () {},
+            ),
+          ),
+        );
+        expect(
+          find.byKey(const Key('elevation-barometric-creator-switch')),
+          findsNothing,
+        );
+
+        // Shown and interactive when active
+        await tester.pumpWidget(
+          _wrapCard(
+            ElevationOverrideCard(
+              gainController: gainController,
+              offsetController: offsetController,
+              unitSystem: UnitSystem.metric,
+              isElevationStripped: false,
+              hasActiveOverride: true,
+              tagBarometricCreator: true,
+              onTagBarometricCreatorChanged: (v) => latestBarometricValue = v,
+              onGainChanged: (_) {},
+              onClearGain: () {},
+              onOffsetChanged: (_) {},
+              onClearOffset: () {},
+            ),
+          ),
+        );
+        final baroSwitchFinder = find.byKey(
+          const Key('elevation-barometric-creator-switch'),
+        );
+        expect(baroSwitchFinder, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(baroSwitchFinder).value, isTrue);
+
+        await tester.tap(baroSwitchFinder);
+        await tester.pump();
+        expect(latestBarometricValue, isFalse);
+
+        // Disabled when Device / Creator Info is cleared
+        await tester.pumpWidget(
+          _wrapCard(
+            ElevationOverrideCard(
+              gainController: gainController,
+              offsetController: offsetController,
+              unitSystem: UnitSystem.metric,
+              isElevationStripped: false,
+              hasActiveOverride: true,
+              isDeviceInfoCleared: true,
+              tagBarometricCreator: true,
+              onTagBarometricCreatorChanged: (_) {},
+              onGainChanged: (_) {},
+              onClearGain: () {},
+              onOffsetChanged: (_) {},
+              onClearOffset: () {},
+            ),
+          ),
+        );
+        expect(
+          tester.widget<SwitchListTile>(baroSwitchFinder).onChanged,
+          isNull,
+        );
+
+        // Disabled when Elevation Channel is stripped
+        await tester.pumpWidget(
+          _wrapCard(
+            ElevationOverrideCard(
+              gainController: gainController,
+              offsetController: offsetController,
+              unitSystem: UnitSystem.metric,
+              isElevationStripped: true,
+              hasActiveOverride: true,
+              isDeviceInfoCleared: false,
+              tagBarometricCreator: true,
+              onTagBarometricCreatorChanged: (_) {},
+              onGainChanged: (_) {},
+              onClearGain: () {},
+              onOffsetChanged: (_) {},
+              onClearOffset: () {},
+            ),
+          ),
+        );
+        expect(
+          tester.widget<SwitchListTile>(baroSwitchFinder).onChanged,
+          isNull,
         );
       },
     );
@@ -2778,6 +2892,129 @@ void main() {
           findsOneWidget,
         );
         expect(sessionEditCount, countAfterModeSwitch);
+      },
+    );
+
+    testWidgets(
+      'barometric creator switch defaults on for GPX export, honors toggling off, persists across Activity History reopen, and disables when Device Info is cleared',
+      (tester) async {
+        final authPort = _InMemoryAuthPort(
+          isHistoryGatingActive: true,
+          initialState: const AuthState.signedIn(
+            AuthAccount(
+              id: 'uid-baro',
+              email: 'runner@example.com',
+              displayName: 'Track Runner',
+            ),
+          ),
+        );
+        addTearDown(authPort.dispose);
+
+        final port = _InMemoryPlatformIoPort(
+          nextPickedFile: PickedSourceFile(
+            fileName: 'track.gpx',
+            bytes: _utf8(_missingElevationGpx),
+          ),
+        );
+
+        await _importSource(tester, port, authPort: authPort);
+
+        // Go to Edit & Channels tab
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+
+        final baroSwitchFinder = find.byKey(
+          const Key('elevation-barometric-creator-switch'),
+        );
+        expect(baroSwitchFinder, findsNothing);
+
+        // Enter Target Elevation Gain = 0 -> switch appears ON by default
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('edit-elevation-gain-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-elevation-gain-field')),
+          '0',
+        );
+        await tester.pumpAndSettle();
+        expect(baroSwitchFinder, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(baroSwitchFinder).value, isTrue);
+
+        // Export GPX -> creator includes "with barometer"
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        await _selectExportFormat(tester, 'GPX');
+        await _saveExport(tester, 'Save GPX');
+
+        final defaultGpxDoc = XmlDocument.parse(
+          utf8.decode(port.lastSavedBytes!),
+        );
+        expect(
+          defaultGpxDoc.rootElement.getAttribute('creator'),
+          'FlatGPS with barometer',
+        );
+
+        // Toggle barometric creator switch OFF and export again
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, baroSwitchFinder);
+        await tester.tap(baroSwitchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(baroSwitchFinder).value, isFalse);
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        await _selectExportFormat(tester, 'GPX');
+        await _saveExport(tester, 'Save GPX');
+
+        final disabledGpxDoc = XmlDocument.parse(
+          utf8.decode(port.lastSavedBytes!),
+        );
+        expect(disabledGpxDoc.rootElement.getAttribute('creator'), 'FlatGPS');
+
+        // Navigate back to Home and reopen from Activity History -> switch stays OFF
+        await tester.tap(find.byTooltip('Back to Start'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Flat Run'));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Edit & Channels'));
+        await tester.pumpAndSettle();
+        await _scrollEditTo(tester, baroSwitchFinder);
+        expect(tester.widget<SwitchListTile>(baroSwitchFinder).value, isFalse);
+
+        // Turn back ON, then clear Device / Creator Info -> switch disables and GPX falls back to "GPX Lab"
+        await tester.tap(baroSwitchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(baroSwitchFinder).value, isTrue);
+
+        await _scrollEditTo(
+          tester,
+          find.byKey(const Key('clear-device-info-button')),
+        );
+        await tester.tap(find.byKey(const Key('clear-device-info-button')));
+        await tester.pumpAndSettle();
+
+        await _scrollEditTo(tester, baroSwitchFinder, delta: -200.0);
+        expect(
+          tester.widget<SwitchListTile>(baroSwitchFinder).onChanged,
+          isNull,
+        );
+
+        await tester.tap(find.text('Export'));
+        await tester.pumpAndSettle();
+        await _selectExportFormat(tester, 'GPX');
+        await _saveExport(tester, 'Save GPX');
+
+        final clearedDeviceDoc = XmlDocument.parse(
+          utf8.decode(port.lastSavedBytes!),
+        );
+        expect(clearedDeviceDoc.rootElement.getAttribute('creator'), 'GPX Lab');
       },
     );
   });

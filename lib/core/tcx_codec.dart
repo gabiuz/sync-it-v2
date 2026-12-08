@@ -575,13 +575,16 @@ class TcxCodec {
                   : updated.title;
               builder.element('Notes', nest: notesText);
 
-              if (updated.deviceInfo != null &&
-                  updated.deviceInfo!.trim().isNotEmpty) {
+              final creatorName = XmlTrackCodecHelpers.resolveExportCreator(
+                deviceInfo: updated.deviceInfo,
+                edit: edit,
+              );
+              if (creatorName != null) {
                 builder.element(
                   'Creator',
                   attributes: {'xsi:type': 'Device_t'},
                   nest: () {
-                    builder.element('Name', nest: updated.deviceInfo!.trim());
+                    builder.element('Name', nest: creatorName);
                   },
                 );
               }
